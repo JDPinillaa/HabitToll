@@ -1,0 +1,759 @@
+import Foundation
+import XCTest
+@testable import Core
+
+final class TollEngineTests: XCTestCase {
+    private var clock: V2FakeClock!
+    private var calendar: Calendar!
+    private var store: V2MemoryStore!
+    private var blocker: V2SpyHostBlocker!
+
+    override func setUp() {
+        super.setUp()
+        var iso = Calendar(identifier: .iso8601)
+        iso.timeZone = TimeZone(secondsFromGMT: 0)!
+        calendar = iso
+        // 2026-01-05 is a Monday in ISO 8601
+        clock = V2FakeClock(now: makeDate(year: 2026, month: 1, day: 5, hour: 9, minute: 0))
+        store = V2MemoryStore()
+        blocker = V2SpyHostBlocker()
+    }
+
+    func testOnboardingAndValidationRejectInvalidInputs() throws {
+        let engine = makeEngine()
+        try engine.reconcile()
+
+        XCTAssertThrowsError(try engine.completeOnboarding()) { error in
+            guard case TollError.onboardingIncomplete = error else {
+                XCTFail("Expected onboardingIncomplete, got \(error)")
+                return
+            }
+        }
+
+        XCTAssertThrowsError(try engine.addHabit(HabitItem(title: "   "))) { error in
+            guard case TollError.invalidHabitTitle = error else {
+                XCTFail("Expected invalidHabitTitle, got \(error)")
+                return
+            }
+        }
+
+        let study = HabitItem(title: "Estudiar 1 hora")
+        try engine.addHabit(study)
+
+        let threeMonthsLater = clock.now().addingTimeInterval(90 * 24 * 3600)
+        // Weekly > 7 days rejected
+        let impossibleWeekly = Reward(
+            title: "YouTube",
+            host: "youtube.com",
+            condition: .periodic(period: .weekly, targets: [HabitTarget(habitID: study.id, requiredDays: 8)]),
+            grant: .restOfDay,
+            commitment: Commitment(startedAt: clock.now(), endsAt: threeMonthsLater)
+        )
+        XCTAssertThrowsError(try engine.addReward(impossibleWeekly)) { error in
+            guard case TollError.invalidCondition = error else {
+                XCTFail("Expected invalidCondition, got \(error)")
+                return
+            }
+        }
+
+        // Monthly > 28 days rejected
+        let impossibleMonthly = Reward(
+            title: "YouTube",
+            host: "youtube.com",
+            condition: .periodic(period: .monthly, targets: [HabitTarget(habitID: study.id, requiredDays: 29)]),
+            grant: .restOfDay,
+            commitment: Commitment(startedAt: clock.now(), endsAt: threeMonthsLater)
+        )
+        XCTAssertThrowsError(try engine.addReward(impossibleMonthly))
+
+        // Valid reward added & immediately blocks host
+        let instagram = Reward(
+            title: "Instagram",
+            host: "Instagram.COM",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: clock.now(), endsAt: threeMonthsLater)
+        )
+        try engine.addReward(instagram)
+        XCTAssertEqual(blocker.appliedHostSets.last, ["instagram.com"])
+
+        // Duplicate host rejected
+        let duplicate = Reward(
+            title: "IG 2",
+            host: "instagram.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .restOfDay,
+            commitment: Commitment(startedAt: clock.now(), endsAt: threeMonthsLater)
+        )
+        XCTAssertThrowsError(try engine.addReward(duplicate)) { error in
+            guard case TollError.duplicateRewardHost = error else {
+                XCTFail("Expected duplicateRewardHost, got \(error)")
+                return
+            }
+        }
+
+        try engine.completeOnboarding()
+        XCTAssertTrue(engine.state.hasCompletedOnboarding)
+    }
+
+    func testDailyTimedRewardUnlocksForConfiguredDurationAndRelocksAtEndTime() throws {
+        let engine = makeEngine()
+        let study = HabitItem(title: "Estudiar")
+        let gym = HabitItem(title: "Gimnasio")
+        try engine.addHabit(study)
+        try engine.addHabit(gym)
+
+        let reward = Reward(
+            title: "Instagram",
+            host: "instagram.com",
+            condition: .daily(requiredHabitIDs: [study.id, gym.id]),
+            grant: .timed(duration: 15 * 60),
+            commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
+        )
+        try engine.addReward(reward)
+        blocker.reset()
+
+        let afterFirst = try engine.setHabitCompleted(study.id, completed: true)
+        XCTAssertEqual(afterFirst, ["instagram.com"])
+        XCTAssertEqual(engine.progress(for: reward.id)?.status, .blocked)
+
+        let unlockStart = clock.now()
+        let afterSecond = try engine.setHabitCompleted(gym.id, completed: true)
+        XCTAssertEqual(afterSecond, [])
+        XCTAssertEqual(blocker.appliedHostSets, [[]])
+        XCTAssertEqual(
+            engine.progress(for: reward.id)?.status,
+            .unlocked(endTime: unlockStart.addingTimeInterval(15 * 60), remaining: 15 * 60)
+        )
+
+        clock.advance(by: 15 * 60)
+        let afterExpiry = try engine.reconcile()
+        XCTAssertEqual(afterExpiry, ["instagram.com"])
+        XCTAssertEqual(engine.progress(for: reward.id)?.status, .blocked)
+        XCTAssertEqual(engine.progress(for: reward.id)?.unlockUsedInCurrentPeriod, true)
+    }
+
+    func testDailyRestOfDayRewardUnlocksUntilMidnightAndRelocksNextDay() throws {
+        clock.set(makeDate(year: 2026, month: 1, day: 5, hour: 14, minute: 30))
+        let engine = makeEngine()
+        let shower = HabitItem(title: "Ducha fría")
+        try engine.addHabit(shower)
+
+        let reward = Reward(
+            title: "YouTube",
+            host: "youtube.com",
+            condition: .daily(requiredHabitIDs: [shower.id]),
+            grant: .restOfDay,
+            commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
+        )
+        try engine.addReward(reward)
+        blocker.reset()
+
+        let blockedAfterHabit = try engine.setHabitCompleted(shower.id, completed: true)
+        XCTAssertEqual(blockedAfterHabit, [])
+
+        let expectedMidnight = makeDate(year: 2026, month: 1, day: 6, hour: 0, minute: 0)
+        let expectedRemaining = expectedMidnight.timeIntervalSince(clock.now())
+        XCTAssertEqual(
+            engine.progress(for: reward.id)?.status,
+            .unlocked(endTime: expectedMidnight, remaining: expectedRemaining)
+        )
+
+        // 23:59 still unlocked
+        clock.set(makeDate(year: 2026, month: 1, day: 5, hour: 23, minute: 59))
+        XCTAssertEqual(try engine.reconcile(), [])
+
+        // 00:00 next day re-blocks automatically
+        clock.set(expectedMidnight)
+        XCTAssertEqual(try engine.reconcile(), ["youtube.com"])
+        XCTAssertEqual(engine.progress(for: reward.id)?.status, .blocked)
+        XCTAssertFalse(engine.isHabitCompletedToday(shower.id))
+    }
+
+    func testMonthlyPeriodicRewardCountsDaysAcrossWeeksAndUnlocksRestOfDay() throws {
+        let engine = makeEngine()
+        let study = HabitItem(title: "Estudiar")
+        let shower = HabitItem(title: "Ducha fría")
+        try engine.addHabit(study)
+        try engine.addHabit(shower)
+
+        let reward = Reward(
+            title: "Gaming",
+            host: "twitch.tv",
+            condition: .periodic(
+                period: .monthly,
+                targets: [
+                    HabitTarget(habitID: study.id, requiredDays: 7),
+                    HabitTarget(habitID: shower.id, requiredDays: 4)
+                ]
+            ),
+            grant: .restOfDay,
+            commitment: Commitment(startedAt: clock.now(), endsAt: makeDate(year: 2026, month: 6, day: 1, hour: 0, minute: 0))
+        )
+        try engine.addReward(reward)
+
+        // Days 1..6: study 6 days, shower 4 days -> still blocked
+        for day in 1...6 {
+            clock.set(makeDate(year: 2026, month: 1, day: day, hour: 10, minute: 0))
+            _ = try engine.setHabitCompleted(study.id, completed: true)
+            if day <= 4 {
+                _ = try engine.setHabitCompleted(shower.id, completed: true)
+            }
+            XCTAssertEqual(engine.progress(for: reward.id)?.status, .blocked)
+        }
+
+        let midProgress = try XCTUnwrap(engine.progress(for: reward.id))
+        XCTAssertEqual(midProgress.habitCounts[study.id], 6)
+        XCTAssertEqual(midProgress.habitCounts[shower.id], 4)
+
+        // Day 7: 7th study day unlocks Twitch for the rest of Jan 7!
+        clock.set(makeDate(year: 2026, month: 1, day: 7, hour: 18, minute: 0))
+        let blockedOnDay7 = try engine.setHabitCompleted(study.id, completed: true)
+        XCTAssertEqual(blockedOnDay7, [])
+        let endOfJan7 = makeDate(year: 2026, month: 1, day: 8, hour: 0, minute: 0)
+        XCTAssertEqual(
+            engine.progress(for: reward.id)?.status,
+            .unlocked(endTime: endOfJan7, remaining: 6 * 3600)
+        )
+
+        // Jan 8: expired and already used for January -> stays blocked even if completing more days in Jan
+        clock.set(makeDate(year: 2026, month: 1, day: 8, hour: 9, minute: 0))
+        XCTAssertEqual(try engine.reconcile(), ["twitch.tv"])
+        XCTAssertEqual(try engine.setHabitCompleted(study.id, completed: true), ["twitch.tv"])
+
+        // Feb 1: new month resets period counts to 0
+        clock.set(makeDate(year: 2026, month: 2, day: 1, hour: 9, minute: 0))
+        _ = try engine.reconcile()
+        let febProgress = try XCTUnwrap(engine.progress(for: reward.id))
+        XCTAssertEqual(febProgress.habitCounts[study.id], 0)
+        XCTAssertEqual(febProgress.habitCounts[shower.id], 0)
+        XCTAssertFalse(febProgress.unlockUsedInCurrentPeriod)
+    }
+
+    func testWeeklyPeriodicRewardResetsOnNextCalendarWeek() throws {
+        let engine = makeEngine()
+        let gym = HabitItem(title: "Gimnasio")
+        try engine.addHabit(gym)
+
+        let reward = Reward(
+            title: "Reddit",
+            host: "reddit.com",
+            condition: .periodic(period: .weekly, targets: [HabitTarget(habitID: gym.id, requiredDays: 2)]),
+            grant: .restOfDay,
+            commitment: Commitment(startedAt: clock.now(), endsAt: makeDate(year: 2026, month: 4, day: 1, hour: 0, minute: 0))
+        )
+        try engine.addReward(reward)
+
+        // Mon Jan 5 + Tue Jan 6 -> unlocked rest of Tue Jan 6
+        clock.set(makeDate(year: 2026, month: 1, day: 5, hour: 10, minute: 0))
+        XCTAssertEqual(try engine.setHabitCompleted(gym.id, completed: true), ["reddit.com"])
+        clock.set(makeDate(year: 2026, month: 1, day: 6, hour: 10, minute: 0))
+        XCTAssertEqual(try engine.setHabitCompleted(gym.id, completed: true), [])
+
+        // Wed Jan 7 -> same week, blocked
+        clock.set(makeDate(year: 2026, month: 1, day: 7, hour: 10, minute: 0))
+        XCTAssertEqual(try engine.reconcile(), ["reddit.com"])
+
+        // Next week Mon Jan 12 + Tue Jan 13 -> earns unlock again!
+        clock.set(makeDate(year: 2026, month: 1, day: 12, hour: 10, minute: 0))
+        XCTAssertEqual(try engine.setHabitCompleted(gym.id, completed: true), ["reddit.com"])
+        clock.set(makeDate(year: 2026, month: 1, day: 13, hour: 10, minute: 0))
+        XCTAssertEqual(try engine.setHabitCompleted(gym.id, completed: true), [])
+    }
+
+    func testMultipleSimultaneousRewardsIndependentlyBlockAndUnlockHosts() throws {
+        let engine = makeEngine()
+        let shower = HabitItem(title: "Ducha fría")
+        let study = HabitItem(title: "Estudiar")
+        try engine.addHabit(shower)
+        try engine.addHabit(study)
+
+        let endCommitment = clock.now().addingTimeInterval(90 * 24 * 3600)
+        let igReward = Reward(
+            title: "Instagram",
+            host: "instagram.com",
+            condition: .daily(requiredHabitIDs: [shower.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: clock.now(), endsAt: endCommitment)
+        )
+        let ytReward = Reward(
+            title: "YouTube",
+            host: "youtube.com",
+            condition: .daily(requiredHabitIDs: [shower.id, study.id]),
+            grant: .restOfDay,
+            commitment: Commitment(startedAt: clock.now(), endsAt: endCommitment)
+        )
+        try engine.addReward(igReward)
+        try engine.addReward(ytReward)
+
+        XCTAssertEqual(engine.blockedHosts, ["instagram.com", "youtube.com"])
+
+        // Completing shower unlocks ONLY Instagram; YouTube stays blocked!
+        let afterShower = try engine.setHabitCompleted(shower.id, completed: true)
+        XCTAssertEqual(afterShower, ["youtube.com"])
+
+        // Completing study unlocks YouTube too -> neither blocked
+        let afterStudy = try engine.setHabitCompleted(study.id, completed: true)
+        XCTAssertEqual(afterStudy, [])
+
+        // After 20 minutes, Instagram re-blocks while YouTube stays unlocked for the rest of the day!
+        clock.advance(by: 20 * 60)
+        XCTAssertEqual(try engine.reconcile(), ["instagram.com"])
+    }
+
+    func testCommitmentContractBlocksWeakeningAndDeletionUntilExpiryAndSupportsRenewal() throws {
+        let engine = makeEngine()
+        let study = HabitItem(title: "Estudiar")
+        let unused = HabitItem(title: "Leer")
+        try engine.addHabit(study)
+        try engine.addHabit(unused)
+
+        let initialEnd = clock.now().addingTimeInterval(30 * 24 * 3600)
+        let reward = Reward(
+            title: "Instagram",
+            host: "instagram.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: clock.now(), endsAt: initialEnd)
+        )
+        try engine.addReward(reward)
+
+        // Cannot delete referenced habit, delete reward, or edit reward while commitment active
+        XCTAssertThrowsError(try engine.removeHabit(id: study.id)) { error in
+            guard case TollError.commitmentActive(let rid) = error else {
+                XCTFail("Expected commitmentActive, got \(error)")
+                return
+            }
+            XCTAssertEqual(rid, reward.id)
+        }
+        XCTAssertThrowsError(try engine.removeReward(id: reward.id)) { error in
+            guard case TollError.commitmentActive = error else {
+                XCTFail("Expected commitmentActive, got \(error)")
+                return
+            }
+        }
+        var edited = reward
+        edited.grant = .restOfDay
+        XCTAssertThrowsError(try engine.updateReward(edited)) { error in
+            guard case TollError.commitmentActive = error else {
+                XCTFail("Expected commitmentActive, got \(error)")
+                return
+            }
+        }
+
+        // Unreferenced habit CAN be removed
+        try engine.removeHabit(id: unused.id)
+
+        // Cannot shorten commitment via renewReward
+        XCTAssertThrowsError(
+            try engine.renewReward(id: reward.id, until: initialEnd.addingTimeInterval(-3600))
+        ) { error in
+            guard case TollError.invalidCommitmentRenewal = error else {
+                XCTFail("Expected invalidCommitmentRenewal, got \(error)")
+                return
+            }
+        }
+
+        // Extending commitment succeeds
+        let extendedEnd = initialEnd.addingTimeInterval(60 * 24 * 3600)
+        try engine.renewReward(id: reward.id, until: extendedEnd)
+        XCTAssertEqual(engine.state.rewards.first?.commitment.endsAt, extendedEnd)
+
+        // After commitment expires -> host unblocked, reward editable/removable or renewable!
+        clock.set(extendedEnd)
+        XCTAssertEqual(try engine.reconcile(), [])
+        XCTAssertEqual(engine.progress(for: reward.id)?.status, .commitmentExpired)
+
+        // Renewing expired reward re-engages blocking immediately
+        let renewedEnd = extendedEnd.addingTimeInterval(30 * 24 * 3600)
+        try engine.renewReward(id: reward.id, until: renewedEnd)
+        XCTAssertEqual(engine.blockedHosts, ["instagram.com"])
+        XCTAssertEqual(engine.progress(for: reward.id)?.status, .blocked)
+
+        // Expire again and delete cleanly
+        clock.set(renewedEnd)
+        _ = try engine.reconcile()
+        try engine.removeReward(id: reward.id)
+        try engine.removeHabit(id: study.id)
+        XCTAssertTrue(engine.state.rewards.isEmpty)
+        XCTAssertTrue(engine.state.habits.isEmpty)
+    }
+
+    func testTamperedStateAndClockRollbackFailClosed() throws {
+        let engine = makeEngine()
+        let study = HabitItem(title: "Estudiar")
+        try engine.addHabit(study)
+
+        let reward = Reward(
+            title: "Instagram",
+            host: "instagram.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
+        )
+        try engine.addReward(reward)
+
+        // Tamper JSON with active unlock without completing study habit
+        let today = CalendarDay(date: clock.now(), calendar: calendar)
+        var tampered = engine.state
+        tampered.usedUnlockPeriodsByReward[reward.id] = [.day(today)]
+        tampered.activeUnlocks[reward.id] = RewardUnlock(
+            rewardID: reward.id,
+            periodKey: .day(today),
+            startedAt: clock.now(),
+            endTime: clock.now().addingTimeInterval(20 * 60)
+        )
+        store.data = try TollStateCodec().encode(tampered)
+
+        let restarted = makeEngine()
+        XCTAssertEqual(try restarted.reconcile(), ["instagram.com"])
+        XCTAssertEqual(restarted.progress(for: reward.id)?.status, .blocked)
+
+        // Next day: legitimate unlock followed by clock rollback fails closed
+        clock.advance(by: 24 * 3600)
+        XCTAssertEqual(try restarted.setHabitCompleted(study.id, completed: true), [])
+        clock.advance(by: -120)
+        XCTAssertEqual(restarted.blockedHosts, ["instagram.com"])
+        XCTAssertEqual(try restarted.reconcile(), ["instagram.com"])
+    }
+
+    func testBlockerFailureDuringUnlockRollsBackStateAndPersistedStore() throws {
+        let engine = makeEngine()
+        let study = HabitItem(title: "Estudiar")
+        try engine.addHabit(study)
+        let reward = Reward(
+            title: "Instagram",
+            host: "instagram.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
+        )
+        try engine.addReward(reward)
+        blocker.reset()
+
+        blocker.failNextCallWith = V2TestError.helperDown
+
+        XCTAssertThrowsError(try engine.setHabitCompleted(study.id, completed: true)) { error in
+            guard case TollError.enforcementFailed = error else {
+                XCTFail("Expected enforcementFailed, got \(error)")
+                return
+            }
+        }
+
+        XCTAssertEqual(engine.blockedHosts, ["instagram.com"])
+        XCTAssertNil(engine.state.activeUnlocks[reward.id])
+        XCTAssertEqual(blocker.appliedHostSets, [[], ["instagram.com"]])
+
+        let persisted = try TollStateCodec().decode(try XCTUnwrap(store.data))
+        XCTAssertNil(persisted.activeUnlocks[reward.id])
+    }
+
+    func testCorruptedPersistedStateFailsClosedWithoutOverwritingAndPreservesFallback() throws {
+        let corruptBytes = Data("{ corrupt".utf8)
+        store.data = corruptBytes
+        let engine = TollEngine(
+            clock: clock,
+            calendar: calendar,
+            store: store,
+            hostBlocker: blocker,
+            fallbackBlockedHosts: ["instagram.com"]
+        )
+
+        // First reconcile: enforces fallback, preserves corrupt file on disk, throws error
+        XCTAssertThrowsError(try engine.reconcile()) { error in
+            guard case TollError.corruptedOrUnreadableState = error else {
+                XCTFail("Expected corruptedOrUnreadableState, got \(error)")
+                return
+            }
+        }
+        XCTAssertEqual(blocker.appliedHostSets, [["instagram.com"]])
+        XCTAssertEqual(store.data, corruptBytes)
+
+        // Second reconcile: fallback is STILL preserved (not lost by empty overwrite!)
+        XCTAssertThrowsError(try engine.reconcile()) { error in
+            guard case TollError.corruptedOrUnreadableState = error else {
+                XCTFail("Expected corruptedOrUnreadableState, got \(error)")
+                return
+            }
+        }
+        XCTAssertEqual(blocker.appliedHostSets, [["instagram.com"], ["instagram.com"]])
+        XCTAssertEqual(store.data, corruptBytes)
+    }
+
+    func testTransientReadErrorDoesNotClearExistingBlocksOrDestroyHistory() throws {
+        let engine = makeEngine()
+        let study = HabitItem(title: "Estudiar")
+        try engine.addHabit(study)
+        let reward = Reward(
+            title: "Instagram",
+            host: "instagram.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
+        )
+        try engine.addReward(reward)
+        let savedBytes = try XCTUnwrap(store.data)
+        blocker.reset()
+
+        // Fresh engine hits transient read failure with empty fallback: must NOT call applyBlockedHosts([]) or wipe store
+        store.loadError = V2TestError.diskUnavailable
+        let restarted = makeEngine()
+        XCTAssertThrowsError(try restarted.reconcile()) { error in
+            guard case TollError.corruptedOrUnreadableState = error else {
+                XCTFail("Expected corruptedOrUnreadableState, got \(error)")
+                return
+            }
+        }
+        XCTAssertEqual(blocker.appliedHostSets, [])
+        XCTAssertEqual(store.data, savedBytes)
+
+        // Transient error resolves -> original commitments and rewards recover intact!
+        store.loadError = nil
+        XCTAssertEqual(try restarted.reconcile(), ["instagram.com"])
+        XCTAssertEqual(restarted.state.rewards.count, 1)
+        XCTAssertEqual(blocker.appliedHostSets, [["instagram.com"]])
+    }
+
+    func testHabitMutationAfterUnlockExpiryReappliesBlockImmediately() throws {
+        let engine = makeEngine()
+        let study = HabitItem(title: "Estudiar")
+        let read = HabitItem(title: "Leer")
+        try engine.addHabit(study)
+        try engine.addHabit(read)
+        let reward = Reward(
+            title: "Instagram",
+            host: "instagram.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
+        )
+        try engine.addReward(reward)
+
+        // Unlock Instagram -> blocker receives []
+        XCTAssertEqual(try engine.setHabitCompleted(study.id, completed: true), [])
+        blocker.reset()
+
+        // Advance past expiry WITHOUT calling reconcile(), then complete an unrelated habit
+        clock.advance(by: 25 * 60)
+        let blocked = try engine.setHabitCompleted(read.id, completed: true)
+
+        XCTAssertEqual(blocked, ["instagram.com"])
+        XCTAssertEqual(blocker.appliedHostSets, [["instagram.com"]])
+    }
+
+    func testRemovingRewardAfterCommitmentExpiryUnblocksHostEvenWithoutPriorReconcile() throws {
+        let engine = makeEngine()
+        let study = HabitItem(title: "Estudiar")
+        try engine.addHabit(study)
+        let commitmentEnd = clock.now().addingTimeInterval(7 * 24 * 3600)
+        let reward = Reward(
+            title: "Instagram",
+            host: "instagram.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: clock.now(), endsAt: commitmentEnd)
+        )
+        try engine.addReward(reward)
+        XCTAssertEqual(blocker.appliedHostSets.last, ["instagram.com"])
+        blocker.reset()
+
+        // Commitment expires without calling reconcile(), then user removes the reward
+        clock.set(commitmentEnd.addingTimeInterval(60))
+        try engine.removeReward(id: reward.id)
+
+        XCTAssertEqual(blocker.appliedHostSets, [[]])
+    }
+
+    func testFailedReconcileEnforcementRetriesReblockOnSubsequentMutation() throws {
+        let engine = makeEngine()
+        let study = HabitItem(title: "Estudiar")
+        let read = HabitItem(title: "Leer")
+        try engine.addHabit(study)
+        try engine.addHabit(read)
+        let reward = Reward(
+            title: "Instagram",
+            host: "instagram.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
+        )
+        try engine.addReward(reward)
+        XCTAssertEqual(try engine.setHabitCompleted(study.id, completed: true), [])
+        blocker.reset()
+
+        // Unlock expires; reconcile fails to call blocker
+        clock.advance(by: 25 * 60)
+        blocker.failNextCallWith = V2TestError.helperDown
+        XCTAssertThrowsError(try engine.reconcile()) { error in
+            guard case TollError.enforcementFailed = error else {
+                XCTFail("Expected enforcementFailed, got \(error)")
+                return
+            }
+        }
+        blocker.reset()
+
+        // Subsequent mutation MUST retry enforcing ["instagram.com"]!
+        let blocked = try engine.setHabitCompleted(read.id, completed: true)
+        XCTAssertEqual(blocked, ["instagram.com"])
+        XCTAssertEqual(blocker.appliedHostSets.last, ["instagram.com"])
+    }
+
+    func testUncheckingHabitAfterUnlockUsedThrowsHabitLockedError() throws {
+        let engine = makeEngine()
+        let study = HabitItem(title: "Estudiar")
+        try engine.addHabit(study)
+        let reward = Reward(
+            title: "Instagram",
+            host: "instagram.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
+        )
+        try engine.addReward(reward)
+        XCTAssertEqual(try engine.setHabitCompleted(study.id, completed: true), [])
+
+        XCTAssertThrowsError(try engine.setHabitCompleted(study.id, completed: false)) { error in
+            guard case TollError.habitLockedForCurrentPeriod(let id) = error else {
+                XCTFail("Expected habitLockedForCurrentPeriod, got \(error)")
+                return
+            }
+            XCTAssertEqual(id, study.id)
+        }
+        XCTAssertTrue(engine.isHabitCompletedToday(study.id))
+    }
+
+    func testRenewRewardRejectsRewardWhoseReferencedHabitWasDeletedAfterExpiry() throws {
+        let engine = makeEngine()
+        let study = HabitItem(title: "Estudiar")
+        try engine.addHabit(study)
+        let initialEnd = clock.now().addingTimeInterval(7 * 24 * 3600)
+        let reward = Reward(
+            title: "Instagram",
+            host: "instagram.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: clock.now(), endsAt: initialEnd)
+        )
+        try engine.addReward(reward)
+
+        clock.set(initialEnd.addingTimeInterval(60))
+        _ = try engine.reconcile()
+        try engine.removeHabit(id: study.id)
+
+        XCTAssertThrowsError(
+            try engine.renewReward(id: reward.id, until: initialEnd.addingTimeInterval(30 * 24 * 3600))
+        ) { error in
+            guard case TollError.habitNotFound(let id) = error else {
+                XCTFail("Expected habitNotFound, got \(error)")
+                return
+            }
+            XCTAssertEqual(id, study.id)
+        }
+    }
+
+    func testTamperedUnlockWithMismatchedPeriodKeyAndInvalidHostsAreRejected() throws {
+        let engine = makeEngine()
+        let study = HabitItem(title: "Estudiar")
+        try engine.addHabit(study)
+
+        // Reject IPv4, .local, leading hyphen
+        let end = clock.now().addingTimeInterval(30 * 24 * 3600)
+        for badHost in ["127.0.0.1", "mybox.local", "-bad.com", "bad-.com", "foo.localhost"] {
+            let badReward = Reward(
+                title: "Bad",
+                host: badHost,
+                condition: .daily(requiredHabitIDs: [study.id]),
+                grant: .timed(duration: 20 * 60),
+                commitment: Commitment(startedAt: clock.now(), endsAt: end)
+            )
+            XCTAssertThrowsError(try engine.addReward(badReward), "Expected rejection for \(badHost)")
+        }
+
+        // Complete study on Jan 5, then tamper JSON on Jan 6 pairing Jan 6 startedAt with Jan 5 periodKey
+        let reward = Reward(
+            title: "Instagram",
+            host: "instagram.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: clock.now(), endsAt: end)
+        )
+        try engine.addReward(reward)
+        XCTAssertEqual(try engine.setHabitCompleted(study.id, completed: true), [])
+
+        let jan5 = CalendarDay(date: clock.now(), calendar: calendar)
+        clock.advance(by: 24 * 3600) // Jan 6
+        var tampered = engine.state
+        tampered.activeUnlocks[reward.id] = RewardUnlock(
+            rewardID: reward.id,
+            periodKey: .day(jan5),
+            startedAt: clock.now(),
+            endTime: clock.now().addingTimeInterval(20 * 60)
+        )
+        store.data = try TollStateCodec().encode(tampered)
+
+        let restarted = makeEngine()
+        XCTAssertEqual(try restarted.reconcile(), ["instagram.com"])
+        XCTAssertEqual(restarted.progress(for: reward.id)?.status, .blocked)
+    }
+
+    // MARK: - Helpers
+
+    private func makeEngine() -> TollEngine {
+        TollEngine(
+            clock: clock,
+            calendar: calendar,
+            store: store,
+            hostBlocker: blocker
+        )
+    }
+
+    private func makeDate(year: Int, month: Int, day: Int, hour: Int, minute: Int) -> Date {
+        DateComponents(
+            calendar: calendar,
+            timeZone: calendar.timeZone,
+            year: year,
+            month: month,
+            day: day,
+            hour: hour,
+            minute: minute
+        ).date!
+    }
+}
+
+private enum V2TestError: Error {
+    case helperDown
+    case diskUnavailable
+}
+
+private final class V2FakeClock: Clock {
+    private var current: Date
+    init(now: Date) { self.current = now }
+    func now() -> Date { current }
+    func set(_ date: Date) { current = date }
+    func advance(by interval: TimeInterval) { current = current.addingTimeInterval(interval) }
+}
+
+private final class V2MemoryStore: StateStore {
+    var data: Data?
+    var loadError: Error?
+    func load() throws -> Data? {
+        if let loadError { throw loadError }
+        return data
+    }
+    func save(_ data: Data) throws { self.data = data }
+}
+
+private final class V2SpyHostBlocker: HostBlocking {
+    private(set) var appliedHostSets: [Set<String>] = []
+    var failNextCallWith: Error?
+
+    func applyBlockedHosts(_ hosts: Set<String>) throws {
+        appliedHostSets.append(hosts)
+        if let err = failNextCallWith {
+            failNextCallWith = nil
+            throw err
+        }
+    }
+
+    func reset() { appliedHostSets.removeAll() }
+}
