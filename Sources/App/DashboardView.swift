@@ -170,6 +170,7 @@ struct DashboardView: View {
                             remainingText: viewModel.formattedRemainingTime(for: reward.id),
                             progressRatio: viewModel.unlockProgressRatio(for: reward),
                             now: viewModel.currentDate,
+                            onUnlock: { viewModel.triggerUnlockReward(id: reward.id) },
                             onRenew: { renewingReward = reward },
                             onEdit: { editingReward = reward },
                             onDelete: { viewModel.triggerRemoveReward(id: reward.id) }
@@ -272,6 +273,7 @@ private struct RewardCardView: View {
     let remainingText: String?
     let progressRatio: Double
     let now: Date
+    let onUnlock: () -> Void
     let onRenew: () -> Void
     let onEdit: () -> Void
     let onDelete: () -> Void
@@ -282,6 +284,9 @@ private struct RewardCardView: View {
         }
         switch progress?.status ?? .blocked {
         case .blocked:
+            if progress?.isEligibleToUnlock == true {
+                return ("Lista para desbloquear", .accentColor, "checkmark.seal.fill")
+            }
             return ("Bloqueado", .red, "lock.fill")
         case .unlocked:
             return ("Desbloqueado", .green, "lock.open.fill")
@@ -326,6 +331,29 @@ private struct RewardCardView: View {
                     ProgressView(value: progressRatio)
                         .tint(.green)
                 }
+            } else if isVerified && progress?.isEligibleToUnlock == true {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Hábitos cumplidos")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                        Text("Permanece bloqueado hasta que decidas desbloquearlo.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(action: onUnlock) {
+                        Label(RewardPresentation.unlockActionTitle(for: reward.grant), systemImage: "lock.open.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(!canMutate)
+                }
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.10))
+                )
             } else if progress?.unlockUsedInCurrentPeriod == true && progress?.commitmentActive == true {
                 Text("Ya utilizaste el desbloqueo disponible para este período.")
                     .font(.caption)

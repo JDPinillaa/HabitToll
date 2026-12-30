@@ -99,12 +99,18 @@ final class TollViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.blockedHosts, ["instagram.com", "youtube.com"])
         XCTAssertTrue(blocker.calledOnMainThread.allSatisfy { !$0 })
 
-        // Complete study -> unlocks Instagram (20 min) while YouTube remains blocked
-        await viewModel.toggleHabit(studyID)
-        XCTAssertEqual(viewModel.blockedHosts, ["youtube.com"])
-
         let igReward = viewModel.rewards[0]
         let ytReward = viewModel.rewards[1]
+
+        // Complete study -> Instagram becomes ready (still blocked), then user manually unlocks Instagram (20 min) while YouTube remains blocked
+        await viewModel.toggleHabit(studyID)
+        XCTAssertEqual(viewModel.blockedHosts, ["instagram.com", "youtube.com"])
+        XCTAssertTrue(viewModel.canUnlockReward(igReward.id))
+        XCTAssertFalse(viewModel.canUnlockReward(ytReward.id))
+
+        let unlockedIG = await viewModel.unlockReward(id: igReward.id)
+        XCTAssertTrue(unlockedIG)
+        XCTAssertEqual(viewModel.blockedHosts, ["youtube.com"])
         XCTAssertEqual(viewModel.formattedRemainingTime(for: igReward.id), "20:00")
         XCTAssertNil(viewModel.formattedRemainingTime(for: ytReward.id))
         XCTAssertFalse(viewModel.canDeleteHabit(studyID))
@@ -156,11 +162,15 @@ final class TollViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.rewardProgress[twitchID]?.habitCounts[studyID], 1)
         XCTAssertEqual(viewModel.rewardProgress[twitchID]?.habitCounts[coldID], 1)
 
-        // Day 2 (Tuesday): complete study -> study 2/2, cold 1/1 -> unlocked for rest of day!
+        // Day 2 (Tuesday): complete study -> study 2/2, cold 1/1 -> ready, then user unlocks for rest of day!
         clock.set(makeDate(year: 2026, month: 1, day: 6, hour: 10, minute: 0))
         await viewModel.tick()
         await viewModel.toggleHabit(studyID)
+        XCTAssertEqual(viewModel.blockedHosts, ["twitch.tv"])
+        XCTAssertTrue(viewModel.canUnlockReward(twitchID))
 
+        let unlockedTwitch = await viewModel.unlockReward(id: twitchID)
+        XCTAssertTrue(unlockedTwitch)
         XCTAssertEqual(viewModel.blockedHosts, [])
         // 14 hours remaining until midnight -> formatted as HH:MM:SS
         XCTAssertEqual(viewModel.formattedRemainingTime(for: twitchID), "14:00:00")
@@ -377,10 +387,15 @@ final class TollViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.statusHeadline, "3 sitios bloqueados")
         XCTAssertEqual(viewModel.rewards.first?.hosts, ["instagram.com", "tiktok.com", "x.com"])
 
-        // Completing required habit unlocks ALL hosts in the reward together
+        // Completing required habit makes reward ready; manual unlock releases ALL hosts together
         await viewModel.toggleHabit(studyID)
-        XCTAssertEqual(viewModel.blockedHosts, [])
         let rewardID = viewModel.rewards[0].id
+        XCTAssertEqual(viewModel.blockedHosts, ["instagram.com", "tiktok.com", "x.com"])
+        XCTAssertTrue(viewModel.canUnlockReward(rewardID))
+
+        let unlocked = await viewModel.unlockReward(id: rewardID)
+        XCTAssertTrue(unlocked)
+        XCTAssertEqual(viewModel.blockedHosts, [])
         XCTAssertEqual(viewModel.formattedRemainingTime(for: rewardID), "20:00")
 
         // Expiring the shared window re-blocks ALL hosts together
@@ -449,6 +464,41 @@ final class TollViewModelTests: XCTestCase {
         let emptyHostMsg = AppErrorPresenter.message(for: TollError.invalidRewardHost(""))
         XCTAssertTrue(emptyHostMsg.contains("al menos un dominio"))
         XCTAssertEqual(RewardPresentation.hostsCountLabel(for: merged), "3 sitios")
+    }
+
+    func testCompletingHabitsMakesRewardReadyAndManualUnlockStartsTimerOnDemand() async {
+        await viewModel.reconcile()
+        _ = await viewModel.addHabit(title: "Estudiar", subtitle: "", symbolName: "book.fill")
+        let studyID = viewModel.habits[0].id
+        _ = await viewModel.addReward(
+            title: "Instagram",
+            hosts: ["instagram.com"],
+            condition: .daily(requiredHabitIDs: [studyID]),
+            grant: .timed(duration: 20 * 60),
+            commitmentDays: 30
+        )
+        _ = await viewModel.completeOnboarding()
+        let rewardID = viewModel.rewards[0].id
+        blocker.reset()
+
+        // Completing habit keeps site blocked and flags reward as ready to unlock
+        await viewModel.toggleHabit(studyID)
+        XCTAssertEqual(viewModel.blockedHosts, ["instagram.com"])
+        XCTAssertTrue(viewModel.canUnlockReward(rewardID))
+        XCTAssertEqual(viewModel.readyToUnlockRewardsCount, 1)
+        XCTAssertNil(viewModel.formattedRemainingTime(for: rewardID))
+        XCTAssertTrue(blocker.appliedHostSets.isEmpty)
+
+        // User chooses to unlock 2 hours later -> timer starts now, off-MainActor
+        clock.advance(by: 2 * 3600)
+        let unlocked = await viewModel.unlockReward(id: rewardID)
+        XCTAssertTrue(unlocked)
+        XCTAssertEqual(viewModel.blockedHosts, [])
+        XCTAssertFalse(viewModel.canUnlockReward(rewardID))
+        XCTAssertEqual(viewModel.readyToUnlockRewardsCount, 0)
+        XCTAssertEqual(viewModel.formattedRemainingTime(for: rewardID), "20:00")
+        XCTAssertEqual(blocker.appliedHostSets, [[]])
+        XCTAssertEqual(blocker.calledOnMainThread, [false])
     }
 
     private func makeDate(year: Int, month: Int, day: Int, hour: Int, minute: Int) -> Date {
@@ -608,4 +658,5 @@ private actor GatedTollService: TollServiceProtocol {
     func completeOnboarding() async throws -> TollSnapshot { makeSnapshot() }
     func completeOnboarding(habits: [HabitItem], rewards: [Reward]) async throws -> TollSnapshot { makeSnapshot() }
     func setHabitCompleted(_ habitID: UUID, completed: Bool) async throws -> TollSnapshot { makeSnapshot() }
+    func unlockReward(id: UUID) async throws -> TollSnapshot { makeSnapshot() }
 }

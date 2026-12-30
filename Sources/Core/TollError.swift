@@ -15,6 +15,8 @@ public enum TollError: Error {
     case rewardNotFound(UUID)
     case commitmentActive(rewardID: UUID)
     case habitLockedForCurrentPeriod(habitID: UUID)
+    case rewardNotEligibleForUnlock(rewardID: UUID)
+    case unlockAlreadyUsedForPeriod(rewardID: UUID)
     case corruptedOrUnreadableState(underlying: Error)
     case enforcementFailed(underlying: Error)
     case persistenceFailed(underlying: Error)

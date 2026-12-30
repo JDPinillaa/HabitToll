@@ -13,10 +13,10 @@ HabitToll está diseñada sobre el **principio de Premack** (psicología conduct
 El flujo de v2 permite personalizar ese «peaje» conductual desde el primer inicio:
 
 1. **Onboarding de hábitos personalizados:** al abrir la app por primera vez, el usuario define sus propios hábitos (con sugerencias opcionales).
-2. **Múltiples recompensas simultáneas (y múltiples sitios por recompensa):** cada recompensa configura un título, uno o varios hosts raíz a bloquear en conjunto (protegiendo dominios críticos del sistema), una regla de cumplimiento y una duración de desbloqueo compartida:
-   - **Diaria con tiempo limitado:** al completar los hábitos requeridos hoy, desbloquea todos los sitios de la recompensa por los minutos elegidos.
-   - **Diaria por el resto del día:** al completar los hábitos requeridos hoy, desbloquea todos los sitios de la recompensa hasta medianoche.
-   - **Periódica semanal o mensual:** al alcanzar el número de días cumplidos por hábito dentro de la semana o el mes, desbloquea los sitios de la recompensa por el resto de ese día.
+2. **Múltiples recompensas simultáneas (y múltiples sitios por recompensa):** cada recompensa configura un título, uno o varios hosts raíz a bloquear en conjunto (protegiendo dominios críticos del sistema), una regla de cumplimiento y una duración de desbloqueo compartida. Al cumplir los hábitos requeridos, la recompensa pasa a estar disponible y el usuario decide exactamente cuándo desbloquearla:
+   - **Diaria con tiempo limitado:** al completar los hábitos requeridos hoy y pulsar **Desbloquear**, libera todos los sitios de la recompensa por los minutos elegidos.
+   - **Diaria por el resto del día:** al completar los hábitos requeridos hoy y pulsar **Desbloquear**, libera todos los sitios de la recompensa hasta medianoche.
+   - **Periódica semanal o mensual:** al alcanzar el número de días cumplidos por hábito dentro de la semana o el mes y pulsar **Desbloquear**, libera los sitios de la recompensa por el resto de ese día.
 3. **Contratos de compromiso:** cada recompensa define una duración total (p. ej. 1 semana, 1 mes, 3 meses) con opción de renovación. Mientras el compromiso está activo, no se puede borrar ni debilitar la recompensa ni eliminar hábitos vinculados a ella.
 4. **Rebloqueo automático:** al vencer la ventana de desbloqueo, el bloqueo vuelve a aplicarse con la app abierta, cerrada o tras reiniciar macOS.
 

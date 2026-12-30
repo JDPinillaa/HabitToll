@@ -63,6 +63,10 @@ public final class TollViewModel: ObservableObject {
         }.count
     }
 
+    public var readyToUnlockRewardsCount: Int {
+        rewards.filter { rewardProgress[$0.id]?.isEligibleToUnlock == true }.count
+    }
+
     public var statusHeadline: String {
         guard enforcementState == .confirmed else {
             return "Estado de bloqueo no verificado"
@@ -95,6 +99,11 @@ public final class TollViewModel: ObservableObject {
         }
         if unlockedRewardsCount > 0 {
             return "Cada recompensa se volverá a bloquear automáticamente cuando termine su ventana."
+        }
+        if readyToUnlockRewardsCount > 0 {
+            return readyToUnlockRewardsCount == 1
+                ? "Tienes 1 recompensa lista; elige cuándo desbloquearla."
+                : "Tienes \(readyToUnlockRewardsCount) recompensas listas; elige cuándo desbloquear cada una."
         }
         if blockedRewardsCount > 0 {
             return "Completa tus hábitos diarios o metas periódicas para ganar acceso temporal."
@@ -136,6 +145,10 @@ public final class TollViewModel: ObservableObject {
         !reward.commitment.isActive(at: clock.now())
     }
 
+    public func canUnlockReward(_ rewardID: UUID) -> Bool {
+        canMutate && rewardProgress[rewardID]?.isEligibleToUnlock == true
+    }
+
     public func dismissError() {
         errorMessage = nil
     }
@@ -163,6 +176,12 @@ public final class TollViewModel: ObservableObject {
     public func triggerRemoveReward(id: UUID) {
         Task { [weak self] in
             await self?.removeReward(id: id)
+        }
+    }
+
+    public func triggerUnlockReward(id: UUID) {
+        Task { [weak self] in
+            await self?.unlockReward(id: id)
         }
     }
 
@@ -275,6 +294,13 @@ public final class TollViewModel: ObservableObject {
         }
     }
 
+    @discardableResult
+    public func unlockReward(id: UUID) async -> Bool {
+        await runMutation {
+            try await self.service.unlockReward(id: id)
+        }
+    }
+
     public func tick() async {
         guard enforcementState == .confirmed, !isBusy else { return }
         let now = clock.now()
@@ -301,6 +327,7 @@ public final class TollViewModel: ObservableObject {
                     rewardID: progress.rewardID,
                     status: .unlocked(endTime: endTime, remaining: remaining),
                     unlockUsedInCurrentPeriod: progress.unlockUsedInCurrentPeriod,
+                    isEligibleToUnlock: progress.isEligibleToUnlock,
                     commitmentActive: progress.commitmentActive,
                     habitCounts: progress.habitCounts,
                     habitTargets: progress.habitTargets
