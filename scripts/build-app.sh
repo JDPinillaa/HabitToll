@@ -7,6 +7,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 VERSION="1.0.0"
 BUILD_NUMBER="1"
 OUTPUT_DIR="${REPO_ROOT}/dist"
+SIGN_IDENTITY="-"
 INSTALL_TO_APPLICATIONS=0
 SKIP_BUILD=0
 
@@ -14,16 +15,17 @@ usage() {
     cat <<'EOF'
 Usage: ./scripts/build-app.sh [options]
 
-Builds a standalone macOS HabitToll.app bundle (ad-hoc signed for personal use)
+Builds a standalone macOS HabitToll.app bundle (ad-hoc signed by default)
 embedding HabitTollHelper and its helper management scripts.
 
 Options:
-  --install            Copy the built HabitToll.app to /Applications/HabitToll.app
-  --output <dir>       Output directory for HabitToll.app (default: ./dist)
-  --version <x.y.z>    CFBundleShortVersionString (default: 1.0.0)
-  --build <num>        CFBundleVersion (default: 1)
-  --skip-build         Skip swift build and reuse existing .build/release binaries
-  -h, --help           Show this help message
+  --install              Copy the built HabitToll.app to /Applications/HabitToll.app
+  --output <dir>         Output directory for HabitToll.app (default: ./dist)
+  --version <x.y.z>      CFBundleShortVersionString (default: 1.0.0)
+  --build <num>          CFBundleVersion (default: 1)
+  --sign-identity <id>   codesign identity (default: '-' for ad-hoc local signing)
+  --skip-build           Skip swift build and reuse existing .build/release binaries
+  -h, --help             Show this help message
 EOF
 }
 
@@ -46,6 +48,11 @@ while [[ $# -gt 0 ]]; do
         --build)
             [[ $# -ge 2 ]] || { echo "Error: --build requires a value" >&2; exit 2; }
             BUILD_NUMBER="$2"
+            shift 2
+            ;;
+        --sign-identity)
+            [[ $# -ge 2 ]] || { echo "Error: --sign-identity requires a value" >&2; exit 2; }
+            SIGN_IDENTITY="$2"
             shift 2
             ;;
         --skip-build)
@@ -87,6 +94,11 @@ for required in "$APP_BIN" "$HELPER_BIN" "$PLIST_TEMPLATE" "$ICON_GENERATOR"; do
 done
 
 mkdir -p "$OUTPUT_DIR"
+CANON_OUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)"
+CANON_REPO_ROOT="$(cd "$REPO_ROOT" && pwd -P)"
+if [[ "$CANON_OUT_DIR" == "$CANON_REPO_ROOT" || "$CANON_OUT_DIR" == "${CANON_REPO_ROOT}/"* ]]; then
+    touch "${OUTPUT_DIR}/.metadata_never_index"
+fi
 APP_BUNDLE="${OUTPUT_DIR}/HabitToll.app"
 STAGING_BUNDLE="${OUTPUT_DIR}/.HabitToll.app.staging.$$"
 trap 'rm -rf "$STAGING_BUNDLE"' EXIT
@@ -127,8 +139,13 @@ install -m 755 "${SCRIPT_DIR}/restore-hosts.sh" "${STAGING_BUNDLE}/Contents/Reso
 install -m 755 "${SCRIPT_DIR}/uninstall-helper.sh" "${STAGING_BUNDLE}/Contents/Resources/scripts/uninstall-helper.sh"
 install -m 644 "${SCRIPT_DIR}/com.habittoll.helper.plist.template" "${STAGING_BUNDLE}/Contents/Resources/scripts/com.habittoll.helper.plist.template"
 
-echo "Applying ad-hoc signature..."
-codesign --force --deep --sign - "$STAGING_BUNDLE"
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+    echo "Applying ad-hoc signature..."
+    codesign --force --deep --sign - "$STAGING_BUNDLE"
+else
+    echo "Signing with identity '${SIGN_IDENTITY}'..."
+    codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$STAGING_BUNDLE"
+fi
 codesign --verify --deep --strict "$STAGING_BUNDLE"
 
 rm -rf "$APP_BUNDLE"

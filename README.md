@@ -82,15 +82,21 @@ swift build -c release --product HabitTollHelper
 swift build -c release --product HabitTollApp
 ```
 
-### 2. Empaquetar e instalar `HabitToll.app` en `/Applications` (uso personal)
+### 2. Empaquetar e instalar `HabitToll.app` o generar el `.dmg` (Apple Silicon)
 
-Genera el bundle nativo `HabitToll.app` (con ícono, barra de menú, inicio al encender opcional, helper embebido y firma local ad-hoc) y lo instala en `/Applications`:
+- **Instalar directo en `/Applications`:** genera `HabitToll.app` (con ícono, barra de menú, inicio al encender opcional, helper embebido y firma local ad-hoc) y la instala en `/Applications`:
 
-```bash
-./scripts/build-app.sh --install
-```
+  ```bash
+  ./scripts/build-app.sh --install
+  ```
 
-También puedes generar solo `dist/HabitToll.app` omitiendo `--install`.
+- **Generar instalador `.dmg` descargable (Apple Silicon `arm64`):** crea `dist/HabitToll-<version>-arm64.dmg` (con `HabitToll.app`, acceso directo a `Applications` e instrucciones) y su checksum `.sha256`:
+
+  ```bash
+  ./scripts/build-dmg.sh --version 1.0.0
+  ```
+
+> **Nota sobre descargas desde internet (Gatekeeper):** los `.dmg` firmados localmente (ad-hoc, sin notarización de Apple) activan la advertencia de Gatekeeper al abrir la app descargada por primera vez. Tras arrastrar `HabitToll.app` a `Applications`, autorízala en **Ajustes del Sistema → Privacidad y seguridad** o ejecuta `xattr -dr com.apple.quarantine /Applications/HabitToll.app`.
 
 ### 3. Instalar o actualizar el helper privilegiado (`LaunchDaemon`)
 
