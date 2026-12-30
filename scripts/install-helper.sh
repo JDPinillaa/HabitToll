@@ -29,7 +29,15 @@ if [[ -z "$USER_HOME" || ! -d "$USER_HOME" ]]; then
 fi
 STATE_FILE="${USER_HOME}/Library/Application Support/HabitToll/state.json"
 
-BINARY_PATH="${1:-${REPO_ROOT}/.build/release/HabitTollHelper}"
+BUNDLED_BINARY="${SCRIPT_DIR}/../HabitTollHelper"
+if [[ -n "${1:-}" ]]; then
+    BINARY_PATH="$1"
+elif [[ -f "$BUNDLED_BINARY" && -x "$BUNDLED_BINARY" ]]; then
+    BINARY_PATH="$BUNDLED_BINARY"
+else
+    BINARY_PATH="${REPO_ROOT}/.build/release/HabitTollHelper"
+fi
+
 if [[ ! -f "$BINARY_PATH" || ! -x "$BINARY_PATH" ]]; then
     echo "Error: HabitTollHelper executable not found at $BINARY_PATH" >&2
     echo "Build it first as your normal user: swift build -c release --product HabitTollHelper" >&2
