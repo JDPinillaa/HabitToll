@@ -158,7 +158,7 @@ final class HabitTollEngineTests: XCTestCase {
 
         XCTAssertEqual(status, .unlocked(endTime: expectedEnd, remaining: 15 * 60))
         XCTAssertFalse(restartedEngine.isBlocked)
-        XCTAssertEqual(blocker.events, [])
+        XCTAssertEqual(blocker.events, [.unblock])
     }
 
     func testRestartDuringActiveUnlockWithFractionalTimestampPreservesUnlock() throws {
@@ -179,7 +179,7 @@ final class HabitTollEngineTests: XCTestCase {
         } else {
             XCTFail("Expected unlocked status after JSON round-trip with fractional timestamp")
         }
-        XCTAssertEqual(blocker.events, [])
+        XCTAssertEqual(blocker.events, [.unblock])
     }
 
     func testRestartAfterUnlockExpiredRelocksImmediately() throws {
@@ -316,6 +316,169 @@ final class HabitTollEngineTests: XCTestCase {
         XCTAssertEqual(blocker.events, [.block])
     }
 
+    func testSetHabitBeforeReconcileLoadsPersistedStateAndDoesNotBypassDailyLimit() throws {
+        let firstEngine = makeEngine()
+        try firstEngine.reconcile()
+        try completeAllHabits(on: firstEngine)
+
+        clock.advance(by: 20 * 60)
+        try firstEngine.reconcile()
+        blocker.resetEvents()
+
+        let restartedEngine = makeEngine()
+        let status = try restartedEngine.setHabit(.coldShower, completed: true)
+
+        XCTAssertEqual(status, .blocked)
+        XCTAssertTrue(restartedEngine.isBlocked)
+        XCTAssertTrue(restartedEngine.state.unlockUsedForDay)
+        XCTAssertEqual(blocker.events, [.block])
+
+        let savedData = try XCTUnwrap(store.storedData)
+        let persisted = try SessionStateCodec().decode(savedData)
+        XCTAssertTrue(persisted.unlockUsedForDay)
+    }
+
+    func testSetHabitBeforeReconcileEnforcesBlockOnFreshState() throws {
+        let engine = makeEngine()
+
+        let status = try engine.setHabit(.coldShower, completed: true)
+
+        XCTAssertEqual(status, .blocked)
+        XCTAssertEqual(engine.state.completedHabits, [.coldShower])
+        XCTAssertEqual(blocker.events, [.block])
+    }
+
+    func testBlockerUnblockFailureWithRollbackPersistenceFailureThrowsRollbackFailed() throws {
+        let engine = makeEngine()
+        try engine.reconcile()
+        try engine.setHabit(.coldShower, completed: true)
+        try engine.setHabit(.gym, completed: true)
+        blocker.resetEvents()
+
+        blocker.unblockError = TestError.helperFailure
+        store.failSaveAfterSuccesses(1, error: TestError.diskFailure)
+
+        do {
+            try engine.setHabit(.studyOneHour, completed: true)
+            XCTFail("Expected rollbackFailed error")
+        } catch let error as HabitTollError {
+            guard case .rollbackFailed(_, let persistError, let reblockError) = error else {
+                XCTFail("Expected rollbackFailed, got \(error)")
+                return
+            }
+            XCTAssertNotNil(persistError)
+            XCTAssertNil(reblockError)
+        }
+
+        XCTAssertTrue(engine.isBlocked)
+        XCTAssertEqual(blocker.events, [.unblock, .block])
+    }
+
+    func testBlockerUnblockFailureWithReblockFailureThrowsRollbackFailed() throws {
+        let engine = makeEngine()
+        try engine.reconcile()
+        try engine.setHabit(.coldShower, completed: true)
+        try engine.setHabit(.gym, completed: true)
+        blocker.resetEvents()
+
+        blocker.unblockError = TestError.helperFailure
+        blocker.blockError = TestError.helperFailure
+
+        do {
+            try engine.setHabit(.studyOneHour, completed: true)
+            XCTFail("Expected rollbackFailed error")
+        } catch let error as HabitTollError {
+            guard case .rollbackFailed(_, let persistError, let reblockError) = error else {
+                XCTFail("Expected rollbackFailed, got \(error)")
+                return
+            }
+            XCTAssertNil(persistError)
+            XCTAssertNotNil(reblockError)
+        }
+
+        XCTAssertTrue(engine.isBlocked)
+        XCTAssertEqual(blocker.events, [.unblock, .block])
+    }
+
+    func testTamperedStateWithUnlockUsedFalseFailsClosed() throws {
+        let start = clock.now()
+        let tampered = SessionState(
+            day: CalendarDay(date: start, calendar: calendar),
+            completedHabits: Set(Habit.allCases),
+            unlockUsedForDay: false,
+            activeUnlock: UnlockWindow(startedAt: start, endTime: start.addingTimeInterval(20 * 60))
+        )
+        store.storedData = try SessionStateCodec().encode(tampered)
+
+        let engine = makeEngine()
+        let status = try engine.reconcile()
+
+        XCTAssertEqual(status, .blocked)
+        XCTAssertTrue(engine.isBlocked)
+        XCTAssertNil(engine.state.activeUnlock)
+        XCTAssertEqual(blocker.events, [.block])
+    }
+
+    func testTamperedStateWithIncompleteHabitsFailsClosed() throws {
+        let start = clock.now()
+        let tampered = SessionState(
+            day: CalendarDay(date: start, calendar: calendar),
+            completedHabits: [.coldShower, .gym],
+            unlockUsedForDay: true,
+            activeUnlock: UnlockWindow(startedAt: start, endTime: start.addingTimeInterval(20 * 60))
+        )
+        store.storedData = try SessionStateCodec().encode(tampered)
+
+        let engine = makeEngine()
+        let status = try engine.reconcile()
+
+        XCTAssertEqual(status, .blocked)
+        XCTAssertTrue(engine.isBlocked)
+        XCTAssertNil(engine.state.activeUnlock)
+        XCTAssertEqual(blocker.events, [.block])
+    }
+
+    func testReconcilePropagatesPersistenceErrorAfterEnforcingBlock() throws {
+        let engine = makeEngine()
+        try engine.reconcile()
+        try completeAllHabits(on: engine)
+
+        clock.advance(by: 20 * 60)
+        blocker.resetEvents()
+        store.saveError = TestError.diskFailure
+
+        do {
+            try engine.reconcile()
+            XCTFail("Expected persistenceFailed error")
+        } catch let error as HabitTollError {
+            guard case .persistenceFailed = error else {
+                XCTFail("Expected persistenceFailed, got \(error)")
+                return
+            }
+        }
+
+        XCTAssertTrue(engine.isBlocked)
+        XCTAssertEqual(blocker.events, [.block])
+    }
+
+    func testForceSyncReconcileCallsUnblockWhileUnlocked() throws {
+        let engine = makeEngine()
+        try engine.reconcile()
+        try completeAllHabits(on: engine)
+        blocker.resetEvents()
+
+        clock.advance(by: 60)
+        let status = try engine.reconcile(forceSync: true)
+
+        XCTAssertFalse(engine.isBlocked)
+        if case .unlocked(_, let remaining) = status {
+            XCTAssertEqual(remaining, 19 * 60)
+        } else {
+            XCTFail("Expected unlocked status")
+        }
+        XCTAssertEqual(blocker.events, [.unblock])
+    }
+
     // MARK: - Helpers
 
     private func makeEngine(
@@ -380,6 +543,12 @@ private final class InMemoryStateStore: StateStore {
     var storedData: Data?
     var loadError: Error?
     var saveError: Error?
+    private var remainingSuccessfulSavesBeforeFailure: Int?
+
+    func failSaveAfterSuccesses(_ count: Int, error: Error) {
+        remainingSuccessfulSavesBeforeFailure = count
+        saveError = error
+    }
 
     func load() throws -> Data? {
         if let loadError {
@@ -390,7 +559,11 @@ private final class InMemoryStateStore: StateStore {
 
     func save(_ data: Data) throws {
         if let saveError {
-            throw saveError
+            if let remaining = remainingSuccessfulSavesBeforeFailure, remaining > 0 {
+                remainingSuccessfulSavesBeforeFailure = remaining - 1
+            } else {
+                throw saveError
+            }
         }
         storedData = data
     }
