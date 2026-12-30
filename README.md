@@ -1,6 +1,6 @@
 # HabitToll
 
-Aplicación nativa para macOS (Swift 6 + SwiftUI), inspirada en SelfControl, que bloquea uno o varios sitios de distracción elegidos por el usuario y los desbloquea temporalmente solo cuando cumple sus propios hábitos.
+Aplicación nativa para macOS (Swift 6 + SwiftUI), que bloquea uno o varios sitios de distracción elegidos por el usuario y los desbloquea temporalmente solo cuando cumple sus propios hábitos.
 
 El sistema opera bajo un diseño **fail-closed** (bloqueo por defecto): sin una ventana de desbloqueo activa y verificada, los sitios comprometidos permanecen bloqueados, incluso tras cierres inesperados, corrupción del estado local o reinicios del equipo.
 
