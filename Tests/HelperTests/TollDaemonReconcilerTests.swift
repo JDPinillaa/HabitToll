@@ -636,6 +636,199 @@ final class TollDaemonReconcilerTests: XCTestCase {
         XCTAssertEqual(linkAttrsAfterV1[.type] as? FileAttributeType, .typeSymbolicLink)
     }
 
+    func testHelperPolicyRejectsPartialBlockAndUnblockForMultiHostReward() throws {
+        let ledgerURL = tempDir.appendingPathComponent("committed-hosts.json")
+        let study = HabitItem(title: "Estudiar")
+        let now = clock.now()
+        let reward = Reward(
+            title: "Distractions",
+            hosts: ["instagram.com", "youtube.com"],
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: now, endsAt: now.addingTimeInterval(30 * 24 * 3600))
+        )
+        let state = TollState(hasCompletedOnboarding: true, habits: [study], rewards: [reward])
+        try TollStateCodec().encode(state).write(to: stateURL)
+
+        let spy = SpyOpExecutor()
+        let policyExecutor = StateBackedDomainPolicyExecutor(
+            stateStore: FileStateStore(fileURL: stateURL),
+            wrapped: spy,
+            clock: clock,
+            calendar: calendar,
+            ledger: FileCommittedHostsLedger(fileURL: ledgerURL)
+        )
+
+        let expander = DomainExpander()
+        let fullUnion = try expander.expandRootHosts(["instagram.com", "youtube.com"])
+        try policyExecutor.execute(.block(domains: fullUnion))
+        XCTAssertEqual(spy.operations.count, 1)
+        guard case .block(let appliedDomains) = spy.operations.first else {
+            XCTFail("Expected one block operation")
+            return
+        }
+        XCTAssertEqual(Set(appliedDomains), Set(fullUnion))
+
+        let instagramOnly = try expander.expandRootHost("instagram.com")
+        XCTAssertThrowsError(try policyExecutor.execute(.block(domains: instagramOnly))) { error in
+            guard case BlockerError.invalidDomain(let reason) = error,
+                  reason == "missing-required-blocked-domains" else {
+                XCTFail("Expected missing-required-blocked-domains, got \(error)")
+                return
+            }
+        }
+
+        let missingOneDomain = fullUnion.filter { $0 != "www.youtube.com" }
+        XCTAssertThrowsError(try policyExecutor.execute(.block(domains: missingOneDomain))) { error in
+            guard case BlockerError.invalidDomain(let reason) = error,
+                  reason == "missing-required-blocked-domains" else {
+                XCTFail("Expected missing-required-blocked-domains, got \(error)")
+                return
+            }
+        }
+
+        XCTAssertThrowsError(try policyExecutor.execute(.unblock)) { error in
+            guard case BlockerError.invalidDomain(let reason) = error,
+                  reason == "active-block-required" else {
+                XCTFail("Expected active-block-required, got \(error)")
+                return
+            }
+        }
+        XCTAssertEqual(spy.operations.count, 1)
+    }
+
+    func testDeletingAnyOneHostFromMultiHostRewardStateIsTreatedAsLedgerTamper() throws {
+        let ledgerURL = tempDir.appendingPathComponent("committed-hosts.json")
+        let study = HabitItem(title: "Estudiar")
+        let now = clock.now()
+        let commitEnd = now.addingTimeInterval(7 * 24 * 3600)
+        let reward = Reward(
+            title: "Distractions",
+            hosts: ["instagram.com", "youtube.com"],
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: now, endsAt: commitEnd)
+        )
+        let state = TollState(hasCompletedOnboarding: true, habits: [study], rewards: [reward])
+        try TollStateCodec().encode(state).write(to: stateURL)
+
+        let ledger = FileCommittedHostsLedger(fileURL: ledgerURL)
+        let reconciler = makeReconciler(
+            fallbackBlockedHosts: ["instagram.com"],
+            ledger: ledger
+        )
+        XCTAssertEqual(
+            try reconciler.reconcileOnce(),
+            .reconciledV2(blockedHosts: ["instagram.com", "youtube.com"])
+        )
+
+        let ledgerSnapshot = try XCTUnwrap(ledger.load())
+        XCTAssertEqual(
+            Set(ledgerSnapshot.records.map(\.host)),
+            ["instagram.com", "youtube.com"]
+        )
+
+        for removedHost in ["instagram.com", "youtube.com"] {
+            let remainingHost = removedHost == "instagram.com" ? "youtube.com" : "instagram.com"
+            var tamperedReward = reward
+            tamperedReward.hosts = [remainingHost]
+            let tamperedState = TollState(
+                hasCompletedOnboarding: true,
+                habits: [study],
+                rewards: [tamperedReward]
+            )
+            try TollStateCodec().encode(tamperedState).write(to: stateURL)
+            try initialHosts.write(to: hostsURL, atomically: true, encoding: .utf8)
+
+            let freshDaemon = makeReconciler(
+                fallbackBlockedHosts: ["instagram.com"],
+                ledger: FileCommittedHostsLedger(fileURL: ledgerURL)
+            )
+            XCTAssertEqual(
+                try freshDaemon.reconcileOnce(),
+                .reconciledV2(blockedHosts: ["instagram.com", "youtube.com"]),
+                "Deleting \(removedHost) from state must not unblock the committed host set"
+            )
+            let hostsContent = try String(contentsOf: hostsURL, encoding: .utf8)
+            XCTAssertTrue(hostsContent.contains("0.0.0.0 instagram.com"))
+            XCTAssertTrue(hostsContent.contains("0.0.0.0 youtube.com"))
+
+            let spy = SpyOpExecutor()
+            let policyExecutor = StateBackedDomainPolicyExecutor(
+                stateStore: FileStateStore(fileURL: stateURL),
+                wrapped: spy,
+                clock: clock,
+                calendar: calendar,
+                ledger: FileCommittedHostsLedger(fileURL: ledgerURL)
+            )
+            XCTAssertThrowsError(try policyExecutor.execute(.unblock)) { error in
+                guard case BlockerError.invalidDomain(let reason) = error,
+                      reason == "active-block-required" else {
+                    XCTFail("Expected active-block-required, got \(error)")
+                    return
+                }
+            }
+            XCTAssertTrue(spy.operations.isEmpty)
+        }
+    }
+
+    func testMultiHostRewardSharesOneUnlockAndReblocksAllHostsAfterExpiry() throws {
+        let ledgerURL = tempDir.appendingPathComponent("committed-hosts.json")
+        let study = HabitItem(title: "Estudiar")
+        let now = clock.now()
+        let today = CalendarDay(date: now, calendar: calendar)
+        let reward = Reward(
+            title: "Distractions",
+            hosts: ["instagram.com", "youtube.com"],
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: now, endsAt: now.addingTimeInterval(30 * 24 * 3600))
+        )
+        let unlockedState = TollState(
+            hasCompletedOnboarding: true,
+            habits: [study],
+            rewards: [reward],
+            completedDaysByHabit: [study.id: [today]],
+            usedUnlockPeriodsByReward: [reward.id: [.day(today)]],
+            activeUnlocks: [
+                reward.id: RewardUnlock(
+                    rewardID: reward.id,
+                    periodKey: .day(today),
+                    startedAt: now,
+                    endTime: now.addingTimeInterval(20 * 60)
+                )
+            ]
+        )
+        try TollStateCodec().encode(unlockedState).write(to: stateURL)
+
+        let expander = DomainExpander()
+        let fullUnion = try expander.expandRootHosts(["instagram.com", "youtube.com"])
+        let blockedHosts = try HostsFileEditor().applyingBlock(to: initialHosts, domains: fullUnion)
+        try blockedHosts.write(to: hostsURL, atomically: true, encoding: .utf8)
+
+        let reconciler = makeReconciler(
+            fallbackBlockedHosts: ["instagram.com"],
+            ledger: FileCommittedHostsLedger(fileURL: ledgerURL)
+        )
+        XCTAssertEqual(try reconciler.reconcileOnce(), .reconciledV2(blockedHosts: []))
+        XCTAssertEqual(try String(contentsOf: hostsURL, encoding: .utf8), initialHosts)
+
+        let bytesBeforeExpiry = try Data(contentsOf: stateURL)
+        clock.advance(by: 21 * 60)
+        XCTAssertEqual(
+            try reconciler.reconcileOnce(),
+            .reconciledV2(blockedHosts: ["instagram.com", "youtube.com"])
+        )
+
+        let hostsAfterExpiry = try String(contentsOf: hostsURL, encoding: .utf8)
+        for domain in fullUnion {
+            XCTAssertTrue(hostsAfterExpiry.contains("0.0.0.0 \(domain)"))
+            XCTAssertTrue(hostsAfterExpiry.contains(":: \(domain)"))
+        }
+        XCTAssertTrue(hostsAfterExpiry.hasPrefix(initialHosts))
+        XCTAssertEqual(try Data(contentsOf: stateURL), bytesBeforeExpiry)
+    }
+
     private func makeReconciler(
         fallbackBlockedHosts: Set<String> = [],
         ledger: CommittedHostsLedger? = nil
