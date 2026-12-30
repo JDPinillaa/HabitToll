@@ -304,7 +304,342 @@ final class TollDaemonReconcilerTests: XCTestCase {
         XCTAssertEqual(spy.operations.count, 2)
     }
 
-    private func makeReconciler() -> TollDaemonReconciler {
+    func testFreshDaemonRestartWithMissingOrCorruptedStateReblocksV2RewardFromDurableLedger() throws {
+        let ledgerURL = tempDir.appendingPathComponent("committed-hosts.json")
+        let study = HabitItem(title: "Estudiar")
+        let now = clock.now()
+        let today = CalendarDay(date: now, calendar: calendar)
+        let reward = Reward(
+            title: "YouTube",
+            host: "youtube.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: now, endsAt: now.addingTimeInterval(30 * 24 * 3600))
+        )
+        let unlockedState = TollState(
+            hasCompletedOnboarding: true,
+            habits: [study],
+            rewards: [reward],
+            completedDaysByHabit: [study.id: [today]],
+            usedUnlockPeriodsByReward: [reward.id: [.day(today)]],
+            activeUnlocks: [
+                reward.id: RewardUnlock(
+                    rewardID: reward.id,
+                    periodKey: .day(today),
+                    startedAt: now,
+                    endTime: now.addingTimeInterval(20 * 60)
+                )
+            ]
+        )
+        try TollStateCodec().encode(unlockedState).write(to: stateURL)
+
+        // First daemon process observes unlocked v2 state and writes durable root ledger
+        let firstDaemon = makeReconciler(
+            fallbackBlockedHosts: ["instagram.com"],
+            ledger: FileCommittedHostsLedger(fileURL: ledgerURL)
+        )
+        XCTAssertEqual(try firstDaemon.reconcileOnce(), .reconciledV2(blockedHosts: []))
+        XCTAssertFalse(try String(contentsOf: hostsURL, encoding: .utf8).contains("youtube.com"))
+
+        // Verify ledger file has strict 0600 permissions
+        let attrs = try FileManager.default.attributesOfItem(atPath: ledgerURL.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(perms, 0o600)
+
+        // Simulate daemon restart AFTER state.json is deleted -> fresh process has empty RAM, loads ledger!
+        try FileManager.default.removeItem(at: stateURL)
+        let restartedAfterDelete = makeReconciler(
+            fallbackBlockedHosts: ["instagram.com"],
+            ledger: FileCommittedHostsLedger(fileURL: ledgerURL)
+        )
+        let deleteOutcome = try restartedAfterDelete.reconcileOnce()
+        XCTAssertEqual(deleteOutcome, .uninitialized(blockedHosts: ["youtube.com"]))
+        let hostsAfterDelete = try String(contentsOf: hostsURL, encoding: .utf8)
+        XCTAssertTrue(hostsAfterDelete.contains("0.0.0.0 youtube.com"))
+        // Should NOT spuriously block unconfigured instagram.com when a valid v2 ledger exists!
+        XCTAssertFalse(hostsAfterDelete.contains("instagram.com"))
+
+        // Clear hosts and simulate another fresh restart with CORRUPTED state.json
+        try initialHosts.write(to: hostsURL, atomically: true, encoding: .utf8)
+        try Data("{ corrupt".utf8).write(to: stateURL)
+        let restartedAfterCorrupt = makeReconciler(
+            fallbackBlockedHosts: ["instagram.com"],
+            ledger: FileCommittedHostsLedger(fileURL: ledgerURL)
+        )
+        XCTAssertEqual(try restartedAfterCorrupt.reconcileOnce(), .corruptedOrUnreadable)
+        XCTAssertTrue(try String(contentsOf: hostsURL, encoding: .utf8).contains("0.0.0.0 youtube.com"))
+    }
+
+    func testImmediateSocketUnblockBeforeFirstTickPersistsLedgerForFreshRestartRecovery() throws {
+        let ledgerURL = tempDir.appendingPathComponent("committed-hosts.json")
+        let study = HabitItem(title: "Estudiar")
+        let now = clock.now()
+        let today = CalendarDay(date: now, calendar: calendar)
+        let reward = Reward(
+            title: "Reddit",
+            host: "reddit.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: now, endsAt: now.addingTimeInterval(30 * 24 * 3600))
+        )
+        let unlockedState = TollState(
+            hasCompletedOnboarding: true,
+            habits: [study],
+            rewards: [reward],
+            completedDaysByHabit: [study.id: [today]],
+            usedUnlockPeriodsByReward: [reward.id: [.day(today)]],
+            activeUnlocks: [
+                reward.id: RewardUnlock(
+                    rewardID: reward.id,
+                    periodKey: .day(today),
+                    startedAt: now,
+                    endTime: now.addingTimeInterval(20 * 60)
+                )
+            ]
+        )
+        try TollStateCodec().encode(unlockedState).write(to: stateURL)
+
+        // Socket client unblocks BEFORE any reconciler tick has ever run
+        let hostsStore = FileSystemHostsStore(hostsFileURL: hostsURL, backupDirectoryURL: backupDir)
+        let localExecutor = LocalHostsOperationExecutor(hostsStore: hostsStore, dnsFlusher: flusher)
+        let policyExecutor = StateBackedDomainPolicyExecutor(
+            stateStore: FileStateStore(fileURL: stateURL),
+            wrapped: localExecutor,
+            clock: clock,
+            calendar: calendar,
+            ledger: FileCommittedHostsLedger(fileURL: ledgerURL)
+        )
+        try policyExecutor.execute(.unblock)
+        XCTAssertFalse(try String(contentsOf: hostsURL, encoding: .utf8).contains("reddit.com"))
+
+        // State disappears and a brand-new daemon starts up -> MUST reblock reddit.com from ledger!
+        try FileManager.default.removeItem(at: stateURL)
+        let freshDaemon = makeReconciler(
+            fallbackBlockedHosts: ["instagram.com"],
+            ledger: FileCommittedHostsLedger(fileURL: ledgerURL)
+        )
+        XCTAssertEqual(try freshDaemon.reconcileOnce(), .uninitialized(blockedHosts: ["reddit.com"]))
+        XCTAssertTrue(try String(contentsOf: hostsURL, encoding: .utf8).contains("0.0.0.0 reddit.com"))
+    }
+
+    func testFreshDaemonStartWithoutLedgerUsesFallbackBlockedHostsOnMissingOrCorruptedState() throws {
+        let ledgerURL = tempDir.appendingPathComponent("missing-ledger.json")
+        let freshDaemon = makeReconciler(
+            fallbackBlockedHosts: ["instagram.com"],
+            ledger: FileCommittedHostsLedger(fileURL: ledgerURL)
+        )
+
+        // Missing state.json + no ledger yet -> applies configured fallback (preserves v1 fail-closed)
+        XCTAssertEqual(try freshDaemon.reconcileOnce(), .uninitialized(blockedHosts: ["instagram.com"]))
+        XCTAssertTrue(try String(contentsOf: hostsURL, encoding: .utf8).contains("0.0.0.0 instagram.com"))
+
+        // Corrupted state.json + no ledger yet -> applies configured fallback
+        try initialHosts.write(to: hostsURL, atomically: true, encoding: .utf8)
+        try Data("{ bad".utf8).write(to: stateURL)
+        XCTAssertEqual(try freshDaemon.reconcileOnce(), .corruptedOrUnreadable)
+        XCTAssertTrue(try String(contentsOf: hostsURL, encoding: .utf8).contains("0.0.0.0 instagram.com"))
+    }
+
+    func testTamperingStateToDeleteCommittedRewardStillEnforcesBlockUntilCommitmentExpiry() throws {
+        let ledgerURL = tempDir.appendingPathComponent("committed-hosts.json")
+        let study = HabitItem(title: "Estudiar")
+        let now = clock.now()
+        let commitEnd = now.addingTimeInterval(7 * 24 * 3600)
+        let reward = Reward(
+            title: "YouTube",
+            host: "youtube.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: now, endsAt: commitEnd)
+        )
+        let state = TollState(hasCompletedOnboarding: true, habits: [study], rewards: [reward])
+        try TollStateCodec().encode(state).write(to: stateURL)
+
+        let reconciler = makeReconciler(
+            fallbackBlockedHosts: ["instagram.com"],
+            ledger: FileCommittedHostsLedger(fileURL: ledgerURL)
+        )
+        XCTAssertEqual(try reconciler.reconcileOnce(), .reconciledV2(blockedHosts: ["youtube.com"]))
+
+        // User tampers with state.json to remove YouTube while commitment is still active!
+        let emptyState = TollState(hasCompletedOnboarding: true, habits: [study], rewards: [])
+        try TollStateCodec().encode(emptyState).write(to: stateURL)
+
+        let freshDaemon = makeReconciler(
+            fallbackBlockedHosts: ["instagram.com"],
+            ledger: FileCommittedHostsLedger(fileURL: ledgerURL)
+        )
+        XCTAssertEqual(try freshDaemon.reconcileOnce(), .reconciledV2(blockedHosts: ["youtube.com"]))
+        XCTAssertTrue(try String(contentsOf: hostsURL, encoding: .utf8).contains("0.0.0.0 youtube.com"))
+
+        // Socket .unblock MUST also be rejected while root ledger still holds active commitment
+        let spy = SpyOpExecutor()
+        let policyExecutor = StateBackedDomainPolicyExecutor(
+            stateStore: FileStateStore(fileURL: stateURL),
+            wrapped: spy,
+            clock: clock,
+            calendar: calendar,
+            ledger: FileCommittedHostsLedger(fileURL: ledgerURL)
+        )
+        XCTAssertThrowsError(try policyExecutor.execute(.unblock))
+        XCTAssertTrue(spy.operations.isEmpty)
+
+        // After commitment expiry, the ledger record expires naturally and YouTube unblocks
+        clock.advance(by: 7 * 24 * 3600 + 60)
+        XCTAssertEqual(try freshDaemon.reconcileOnce(), .reconciledV2(blockedHosts: []))
+        XCTAssertFalse(try String(contentsOf: hostsURL, encoding: .utf8).contains("youtube.com"))
+    }
+
+    func testCorruptedOrSymlinkLedgerFailsClosedWithoutClearingHosts() throws {
+        let ledgerURL = tempDir.appendingPathComponent("committed-hosts.json")
+        try Data("not-json".utf8).write(to: ledgerURL)
+        try Data("{ bad-state".utf8).write(to: stateURL)
+
+        let reconciler = makeReconciler(
+            fallbackBlockedHosts: ["instagram.com"],
+            ledger: FileCommittedHostsLedger(fileURL: ledgerURL)
+        )
+        XCTAssertEqual(try reconciler.reconcileOnce(), .corruptedOrUnreadable)
+        XCTAssertTrue(try String(contentsOf: hostsURL, encoding: .utf8).contains("0.0.0.0 instagram.com"))
+
+        // Replace ledger with a symlink -> FileCommittedHostsLedger rejects via O_NOFOLLOW and still fails closed
+        let targetFile = tempDir.appendingPathComponent("elsewhere.json")
+        try Data("{}".utf8).write(to: targetFile)
+        try FileManager.default.removeItem(at: ledgerURL)
+        try FileManager.default.createSymbolicLink(at: ledgerURL, withDestinationURL: targetFile)
+
+        try initialHosts.write(to: hostsURL, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try reconciler.reconcileOnce(), .corruptedOrUnreadable)
+        XCTAssertTrue(try String(contentsOf: hostsURL, encoding: .utf8).contains("0.0.0.0 instagram.com"))
+    }
+
+    func testDowngradingStateToV1CannotBypassActiveV2CommitmentInRootLedger() throws {
+        let ledgerURL = tempDir.appendingPathComponent("committed-hosts.json")
+        let study = HabitItem(title: "Estudiar")
+        let now = clock.now()
+        let reward = Reward(
+            title: "YouTube",
+            host: "youtube.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: now, endsAt: now.addingTimeInterval(30 * 24 * 3600))
+        )
+        let v2State = TollState(hasCompletedOnboarding: true, habits: [study], rewards: [reward])
+        try TollStateCodec().encode(v2State).write(to: stateURL)
+
+        let firstDaemon = makeReconciler(
+            fallbackBlockedHosts: ["instagram.com"],
+            ledger: FileCommittedHostsLedger(fileURL: ledgerURL)
+        )
+        XCTAssertEqual(try firstDaemon.reconcileOnce(), .reconciledV2(blockedHosts: ["youtube.com"]))
+
+        // Attacker replaces state.json with a forged unlocked v1 SessionState!
+        let v1Unlocked = SessionState(
+            day: CalendarDay(date: now, calendar: calendar),
+            completedHabits: Set(Habit.allCases),
+            unlockUsedForDay: true,
+            activeUnlock: UnlockWindow(startedAt: now, endTime: now.addingTimeInterval(1200))
+        )
+        try SessionStateCodec().encode(v1Unlocked).write(to: stateURL)
+        try initialHosts.write(to: hostsURL, atomically: true, encoding: .utf8)
+
+        let freshDaemon = makeReconciler(
+            fallbackBlockedHosts: ["instagram.com"],
+            ledger: FileCommittedHostsLedger(fileURL: ledgerURL)
+        )
+        XCTAssertEqual(try freshDaemon.reconcileOnce(), .reconciledV2(blockedHosts: ["youtube.com"]))
+        XCTAssertTrue(try String(contentsOf: hostsURL, encoding: .utf8).contains("0.0.0.0 youtube.com"))
+
+        // Socket client trying .unblock against forged v1 state MUST also be rejected
+        let spy = SpyOpExecutor()
+        let policyExecutor = StateBackedDomainPolicyExecutor(
+            stateStore: FileStateStore(fileURL: stateURL),
+            wrapped: spy,
+            clock: clock,
+            calendar: calendar,
+            ledger: FileCommittedHostsLedger(fileURL: ledgerURL)
+        )
+        XCTAssertThrowsError(try policyExecutor.execute(.unblock))
+        XCTAssertTrue(spy.operations.isEmpty)
+    }
+
+    func testCorruptedOrSymlinkLedgerWithDecodableV2OrV1StateFailsClosedWithoutOverwritingLedger() throws {
+        let ledgerURL = tempDir.appendingPathComponent("committed-hosts.json")
+        let corruptLedgerBytes = Data("{ corrupt-ledger".utf8)
+        try corruptLedgerBytes.write(to: ledgerURL)
+
+        let study = HabitItem(title: "Estudiar")
+        let now = clock.now()
+        let today = CalendarDay(date: now, calendar: calendar)
+        let reward = Reward(
+            title: "YouTube",
+            host: "youtube.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: now, endsAt: now.addingTimeInterval(30 * 24 * 3600))
+        )
+        let unlockedV2State = TollState(
+            hasCompletedOnboarding: true,
+            habits: [study],
+            rewards: [reward],
+            completedDaysByHabit: [study.id: [today]],
+            usedUnlockPeriodsByReward: [reward.id: [.day(today)]],
+            activeUnlocks: [
+                reward.id: RewardUnlock(
+                    rewardID: reward.id,
+                    periodKey: .day(today),
+                    startedAt: now,
+                    endTime: now.addingTimeInterval(20 * 60)
+                )
+            ]
+        )
+        try TollStateCodec().encode(unlockedV2State).write(to: stateURL)
+
+        let reconciler = makeReconciler(
+            fallbackBlockedHosts: ["instagram.com"],
+            ledger: FileCommittedHostsLedger(fileURL: ledgerURL)
+        )
+
+        // Probe 1a: Corrupted ledger + unlocked v2 state -> fails closed, blocks youtube.com + fallback, leaves ledger untouched
+        XCTAssertEqual(try reconciler.reconcileOnce(), .corruptedOrUnreadable)
+        let hostsAfterV2 = try String(contentsOf: hostsURL, encoding: .utf8)
+        XCTAssertTrue(hostsAfterV2.contains("0.0.0.0 youtube.com"))
+        XCTAssertTrue(hostsAfterV2.contains("0.0.0.0 instagram.com"))
+        XCTAssertEqual(try Data(contentsOf: ledgerURL), corruptLedgerBytes)
+
+        // Probe 1b: Symlink ledger + empty v2 state -> fails closed, never unblocks existing hosts, never replaces symlink
+        let targetFile = tempDir.appendingPathComponent("ledger-target.json")
+        try Data("{}".utf8).write(to: targetFile)
+        try FileManager.default.removeItem(at: ledgerURL)
+        try FileManager.default.createSymbolicLink(at: ledgerURL, withDestinationURL: targetFile)
+
+        let emptyV2State = TollState(hasCompletedOnboarding: true, habits: [study], rewards: [])
+        try TollStateCodec().encode(emptyV2State).write(to: stateURL)
+        XCTAssertEqual(try reconciler.reconcileOnce(), .corruptedOrUnreadable)
+        XCTAssertTrue(try String(contentsOf: hostsURL, encoding: .utf8).contains("0.0.0.0 instagram.com"))
+        let linkAttrs = try FileManager.default.attributesOfItem(atPath: ledgerURL.path)
+        XCTAssertEqual(linkAttrs[.type] as? FileAttributeType, .typeSymbolicLink)
+
+        // Probe 2: Symlink/corrupted ledger + forged unlocked v1 SessionState -> refuses downgrade unblock, preserves symlink
+        let v1Unlocked = SessionState(
+            day: CalendarDay(date: now, calendar: calendar),
+            completedHabits: Set(Habit.allCases),
+            unlockUsedForDay: true,
+            activeUnlock: UnlockWindow(startedAt: now, endTime: now.addingTimeInterval(1200))
+        )
+        try SessionStateCodec().encode(v1Unlocked).write(to: stateURL)
+        try initialHosts.write(to: hostsURL, atomically: true, encoding: .utf8)
+
+        XCTAssertEqual(try reconciler.reconcileOnce(), .corruptedOrUnreadable)
+        XCTAssertTrue(try String(contentsOf: hostsURL, encoding: .utf8).contains("0.0.0.0 instagram.com"))
+        let linkAttrsAfterV1 = try FileManager.default.attributesOfItem(atPath: ledgerURL.path)
+        XCTAssertEqual(linkAttrsAfterV1[.type] as? FileAttributeType, .typeSymbolicLink)
+    }
+
+    private func makeReconciler(
+        fallbackBlockedHosts: Set<String> = [],
+        ledger: CommittedHostsLedger? = nil
+    ) -> TollDaemonReconciler {
         let hostsStore = FileSystemHostsStore(hostsFileURL: hostsURL, backupDirectoryURL: backupDir)
         let localExecutor = LocalHostsOperationExecutor(hostsStore: hostsStore, dnsFlusher: flusher)
         let blocker = DynamicHostsBlocker(executor: localExecutor)
@@ -312,7 +647,9 @@ final class TollDaemonReconcilerTests: XCTestCase {
             stateStore: FileStateStore(fileURL: stateURL),
             hostBlocker: blocker,
             clock: clock,
-            calendar: calendar
+            calendar: calendar,
+            fallbackBlockedHosts: fallbackBlockedHosts,
+            ledger: ledger
         )
     }
 }

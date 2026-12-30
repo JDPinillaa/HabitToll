@@ -18,6 +18,7 @@ public final class StateBackedDomainPolicyExecutor: HelperOperationExecuting, @u
     private let expander: DomainExpander
     private let validator: DomainValidator
     private let fallbackAllowedHosts: Set<String>
+    private let ledger: CommittedHostsLedger?
     private let v2Codec: TollStateCodec
     private let v1Codec: SessionStateCodec
 
@@ -30,6 +31,7 @@ public final class StateBackedDomainPolicyExecutor: HelperOperationExecuting, @u
         expander: DomainExpander = DomainExpander(),
         validator: DomainValidator = DomainValidator(),
         fallbackAllowedHosts: Set<String> = ["instagram.com"],
+        ledger: CommittedHostsLedger? = nil,
         v2Codec: TollStateCodec = TollStateCodec(),
         v1Codec: SessionStateCodec = SessionStateCodec()
     ) {
@@ -41,6 +43,7 @@ public final class StateBackedDomainPolicyExecutor: HelperOperationExecuting, @u
         self.expander = expander
         self.validator = validator
         self.fallbackAllowedHosts = fallbackAllowedHosts
+        self.ledger = ledger
         self.v2Codec = v2Codec
         self.v1Codec = v1Codec
     }
@@ -71,16 +74,33 @@ public final class StateBackedDomainPolicyExecutor: HelperOperationExecuting, @u
             throw BlockerError.invalidDomain("unverified-state")
 
         case .v2(let tollState):
+            let existingLedger = try loadExistingLedgerSafely()
+            let merge = CommittedHostsLedgerMerger.mergeV2(
+                rewards: tollState.rewards,
+                existingSnapshot: existingLedger,
+                validator: validator,
+                at: now
+            )
             let requiredHosts = TollEngine.evaluateBlockedHosts(
                 in: tollState,
                 at: now,
                 calendar: calendar
-            )
+            ).union(merge.tamperedHosts)
+
             guard requiredHosts.isEmpty else {
                 throw BlockerError.invalidDomain("active-block-required")
             }
 
+            // Persist committed hosts durably BEFORE unblocking so a crash/restart
+            // before the first daemon timer tick still fails closed.
+            try ledger?.save(CommittedHostsSnapshot(records: merge.records))
+
         case .v1(let v1State):
+            let existingLedger = try loadExistingLedgerSafely()
+            if hasActiveV2Commitment(in: existingLedger, at: now) {
+                throw BlockerError.invalidDomain("active-v2-commitment")
+            }
+
             let status = HabitTollEngine.evaluateStatus(
                 for: v1State,
                 at: now,
@@ -90,6 +110,11 @@ public final class StateBackedDomainPolicyExecutor: HelperOperationExecuting, @u
             guard status != .blocked else {
                 throw BlockerError.invalidDomain("active-block-required")
             }
+
+            let v1Snapshot = CommittedHostsSnapshot(
+                records: [CommittedHostRecord(host: "instagram.com", commitmentEndsAt: nil)]
+            )
+            try ledger?.save(v1Snapshot)
         }
     }
 
@@ -106,7 +131,8 @@ public final class StateBackedDomainPolicyExecutor: HelperOperationExecuting, @u
             throw BlockerError.invalidDomain("corrupted-state")
 
         case .notFound:
-            let fallbackDomains = safeExpandHosts(fallbackAllowedHosts)
+            let fallbackHosts = try resolveMissingStateAllowedHosts(at: now)
+            let fallbackDomains = safeExpandHosts(fallbackHosts)
             guard !fallbackDomains.isEmpty,
                   requestedSet.isSubset(of: fallbackDomains),
                   fallbackDomains.isSubset(of: requestedSet) else {
@@ -114,13 +140,21 @@ public final class StateBackedDomainPolicyExecutor: HelperOperationExecuting, @u
             }
 
         case .v2(let tollState):
-            let configuredHosts = Set(tollState.rewards.map(\.host))
+            let existingLedger = try loadExistingLedgerSafely()
+            let merge = CommittedHostsLedgerMerger.mergeV2(
+                rewards: tollState.rewards,
+                existingSnapshot: existingLedger,
+                validator: validator,
+                at: now
+            )
+            let activeCommittedHosts = Set(merge.records.map(\.host))
+            let configuredHosts = Set(tollState.rewards.map(\.host)).union(activeCommittedHosts)
             let allowedDomains = safeExpandHosts(configuredHosts)
             let requiredHosts = TollEngine.evaluateBlockedHosts(
                 in: tollState,
                 at: now,
                 calendar: calendar
-            )
+            ).union(merge.tamperedHosts)
             let requiredDomains = safeExpandHosts(requiredHosts)
 
             for domain in validatedDomains {
@@ -132,7 +166,21 @@ public final class StateBackedDomainPolicyExecutor: HelperOperationExecuting, @u
                 throw BlockerError.invalidDomain("missing-required-blocked-domains")
             }
 
+            // If this block call leaves any committed host unlocked, persist ledger first.
+            let activeCommittedDomains = safeExpandHosts(activeCommittedHosts)
+            let ledgerSnapshot = CommittedHostsSnapshot(records: merge.records)
+            if !activeCommittedDomains.isSubset(of: requestedSet) {
+                try ledger?.save(ledgerSnapshot)
+            } else {
+                try? ledger?.save(ledgerSnapshot)
+            }
+
         case .v1(let v1State):
+            let existingLedger = try loadExistingLedgerSafely()
+            if hasActiveV2Commitment(in: existingLedger, at: now) {
+                throw BlockerError.invalidDomain("active-v2-commitment")
+            }
+
             let v1Hosts = fallbackAllowedHosts.isEmpty ? Set(["instagram.com"]) : fallbackAllowedHosts
             let allowedDomains = safeExpandHosts(v1Hosts)
             for domain in validatedDomains {
@@ -149,7 +197,41 @@ public final class StateBackedDomainPolicyExecutor: HelperOperationExecuting, @u
             if status == .blocked, !allowedDomains.isSubset(of: requestedSet) {
                 throw BlockerError.invalidDomain("missing-required-blocked-domains")
             }
+            let v1Snapshot = CommittedHostsSnapshot(
+                records: [CommittedHostRecord(host: "instagram.com", commitmentEndsAt: nil)]
+            )
+            if !allowedDomains.isSubset(of: requestedSet) {
+                try ledger?.save(v1Snapshot)
+            } else {
+                try? ledger?.save(v1Snapshot)
+            }
         }
+    }
+
+    private func loadExistingLedgerSafely() throws -> CommittedHostsSnapshot? {
+        guard let ledger else { return nil }
+        do {
+            return try ledger.load()
+        } catch {
+            // Corrupted/unreadable durable ledger: fail closed on policy mutations
+            throw BlockerError.invalidDomain("corrupted-ledger")
+        }
+    }
+
+    private func hasActiveV2Commitment(in snapshot: CommittedHostsSnapshot?, at now: Date) -> Bool {
+        guard let snapshot else { return false }
+        return snapshot.records.contains { $0.commitmentEndsAt != nil && $0.isActive(at: now) }
+    }
+
+    private func resolveMissingStateAllowedHosts(at now: Date) throws -> Set<String> {
+        if let snapshot = try loadExistingLedgerSafely() {
+            return Set(
+                snapshot.records
+                    .filter { $0.isActive(at: now) }
+                    .map(\.host)
+            )
+        }
+        return fallbackAllowedHosts
     }
 
     private func loadPolicyState() -> DecodedPolicyState {

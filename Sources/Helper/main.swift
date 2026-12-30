@@ -119,6 +119,7 @@ struct HabitTollHelperMain {
     private static let hostsFileURL = URL(fileURLWithPath: "/etc/hosts")
     private static let backupDirectoryURL = URL(fileURLWithPath: "/var/backups/habittoll", isDirectory: true)
     private static let lockFileURL = URL(fileURLWithPath: "/var/backups/habittoll/.hosts.lock")
+    private static let ledgerFileURL = URL(fileURLWithPath: "/var/backups/habittoll/committed-hosts.json")
 
     static func main() {
         let options: HelperCLIOptions
@@ -164,18 +165,22 @@ struct HabitTollHelperMain {
 
             if let stateFilePath = options.stateFilePath {
                 let stateStore = FileStateStore(fileURL: URL(fileURLWithPath: stateFilePath))
+                let ledger = FileCommittedHostsLedger(fileURL: ledgerFileURL)
                 let v1Config = HabitTollConfiguration(unlockDuration: options.unlockDurationSeconds)
                 policyExecutor = StateBackedDomainPolicyExecutor(
                     stateStore: stateStore,
                     wrapped: localExecutor,
                     v1Configuration: v1Config,
-                    fallbackAllowedHosts: ["instagram.com"]
+                    fallbackAllowedHosts: ["instagram.com"],
+                    ledger: ledger
                 )
                 let reconcilerBlocker = DynamicHostsBlocker(executor: localExecutor)
                 tollReconciler = TollDaemonReconciler(
                     stateStore: stateStore,
                     hostBlocker: reconcilerBlocker,
-                    v1Configuration: v1Config
+                    v1Configuration: v1Config,
+                    fallbackBlockedHosts: ["instagram.com"],
+                    ledger: ledger
                 )
             } else {
                 let fallbackDomains = try DomainExpander().expand(.instagram)
@@ -200,6 +205,14 @@ struct HabitTollHelperMain {
                 socketOwnerGroup: options.allowedGID
             )
 
+            if tollReconciler != nil {
+                do {
+                    _ = try coordinator.reconcileTollOnce()
+                } catch {
+                    fputs("Initial reconcile failed: \(error)\n", stderr)
+                }
+            }
+
             try server.start()
 
             var timer: DispatchSourceTimer?
@@ -210,7 +223,7 @@ struct HabitTollHelperMain {
 
                 let dispatchTimer = DispatchSource.makeTimerSource(queue: queue)
                 dispatchTimer.schedule(
-                    deadline: .now(),
+                    deadline: .now() + .seconds(options.reconcileIntervalSeconds),
                     repeating: .seconds(options.reconcileIntervalSeconds)
                 )
                 dispatchTimer.setEventHandler {

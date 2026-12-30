@@ -17,6 +17,7 @@ public final class TollDaemonReconciler {
     private let v1Configuration: HabitTollConfiguration
     private let fallbackBlockedHosts: Set<String>
     private let validator: DomainValidator
+    private let ledger: CommittedHostsLedger?
     private let v2Codec: TollStateCodec
     private let v1Codec: SessionStateCodec
     private var lastKnownCommittedHosts: Set<String> = []
@@ -29,6 +30,7 @@ public final class TollDaemonReconciler {
         v1Configuration: HabitTollConfiguration = .default,
         fallbackBlockedHosts: Set<String> = [],
         validator: DomainValidator = DomainValidator(),
+        ledger: CommittedHostsLedger? = nil,
         v2Codec: TollStateCodec = TollStateCodec(),
         v1Codec: SessionStateCodec = SessionStateCodec()
     ) {
@@ -39,6 +41,7 @@ public final class TollDaemonReconciler {
         self.v1Configuration = v1Configuration
         self.fallbackBlockedHosts = fallbackBlockedHosts
         self.validator = validator
+        self.ledger = ledger
         self.v2Codec = v2Codec
         self.v1Codec = v1Codec
     }
@@ -51,12 +54,12 @@ public final class TollDaemonReconciler {
         do {
             data = try stateStore.load()
         } catch {
-            try enforceFailClosedFallback()
+            try enforceFailClosedFallback(at: now)
             return .corruptedOrUnreadable
         }
 
         guard let data else {
-            let failClosedHosts = validHosts(from: lastKnownCommittedHosts.union(fallbackBlockedHosts))
+            let failClosedHosts = resolveFailClosedHosts(at: now)
             if !failClosedHosts.isEmpty {
                 try hostBlocker.applyBlockedHosts(failClosedHosts)
             }
@@ -64,23 +67,59 @@ public final class TollDaemonReconciler {
         }
 
         if let tollState = try? v2Codec.decode(data) {
-            let activeCommitted = Set(
-                tollState.rewards
-                    .filter { $0.commitment.isActive(at: now) }
-                    .map(\.host)
+            let existingLedger: CommittedHostsSnapshot?
+            do {
+                existingLedger = try ledger?.load()
+            } catch {
+                let stateCommitted = Set(
+                    tollState.rewards
+                        .filter { $0.commitment.isActive(at: now) }
+                        .map(\.host)
+                )
+                let failClosedHosts = validHosts(
+                    from: lastKnownCommittedHosts
+                        .union(fallbackBlockedHosts)
+                        .union(stateCommitted)
+                )
+                if !failClosedHosts.isEmpty {
+                    try hostBlocker.applyBlockedHosts(failClosedHosts)
+                }
+                return .corruptedOrUnreadable
+            }
+
+            let merge = CommittedHostsLedgerMerger.mergeV2(
+                rewards: tollState.rewards,
+                existingSnapshot: existingLedger,
+                validator: validator,
+                at: now
             )
-            lastKnownCommittedHosts = validHosts(from: activeCommitted)
+            let activeCommittedHosts = Set(merge.records.map(\.host))
+            lastKnownCommittedHosts = activeCommittedHosts
 
             let rawBlockedHosts = TollEngine.evaluateBlockedHosts(
                 in: tollState,
                 at: now,
                 calendar: calendar
             )
-            let safeBlockedHosts = validHosts(from: rawBlockedHosts)
+            var safeBlockedHosts = validHosts(from: rawBlockedHosts).union(merge.tamperedHosts)
 
             if !rawBlockedHosts.isEmpty && safeBlockedHosts.isEmpty {
                 // Fail closed: do not unblock existing hosts if every blocked entry was invalid/protected
                 return .reconciledV2(blockedHosts: [])
+            }
+
+            // Persist durable ledger: if any committed host is about to remain unlocked,
+            // require durable persistence first; otherwise fail closed by blocking all committed hosts.
+            let ledgerSnapshot = CommittedHostsSnapshot(records: merge.records)
+            let leavesCommittedHostUnlocked = !safeBlockedHosts.isSuperset(of: activeCommittedHosts)
+            if leavesCommittedHostUnlocked {
+                do {
+                    try ledger?.save(ledgerSnapshot)
+                } catch {
+                    safeBlockedHosts.formUnion(activeCommittedHosts)
+                }
+            } else {
+                try? ledger?.save(ledgerSnapshot)
             }
 
             try hostBlocker.applyBlockedHosts(safeBlockedHosts)
@@ -88,27 +127,89 @@ public final class TollDaemonReconciler {
         }
 
         if let v1State = try? v1Codec.decode(data) {
+            // Prevent v2 -> v1 downgrade attack while active v2 commitments exist in the durable ledger
+            let existingLedger: CommittedHostsSnapshot?
+            do {
+                existingLedger = try ledger?.load()
+            } catch {
+                let failClosedHosts = validHosts(
+                    from: lastKnownCommittedHosts
+                        .union(fallbackBlockedHosts)
+                        .union(["instagram.com"])
+                )
+                if !failClosedHosts.isEmpty {
+                    try hostBlocker.applyBlockedHosts(failClosedHosts)
+                }
+                return .corruptedOrUnreadable
+            }
+
+            if let existingLedger {
+                let activeV2Hosts = validHosts(from: Set(
+                    existingLedger.records
+                        .filter { $0.commitmentEndsAt != nil && $0.isActive(at: now) }
+                        .map(\.host)
+                ))
+                if !activeV2Hosts.isEmpty {
+                    lastKnownCommittedHosts = activeV2Hosts
+                    try hostBlocker.applyBlockedHosts(activeV2Hosts)
+                    return .reconciledV2(blockedHosts: activeV2Hosts)
+                }
+            }
+
             lastKnownCommittedHosts = ["instagram.com"]
-            let status = HabitTollEngine.evaluateStatus(
+            let v1LedgerSnapshot = CommittedHostsSnapshot(
+                records: [CommittedHostRecord(host: "instagram.com", commitmentEndsAt: nil)]
+            )
+            var status = HabitTollEngine.evaluateStatus(
                 for: v1State,
                 at: now,
                 calendar: calendar,
                 configuration: v1Configuration
             )
+            if status != .blocked {
+                do {
+                    try ledger?.save(v1LedgerSnapshot)
+                } catch {
+                    status = .blocked
+                }
+            } else {
+                try? ledger?.save(v1LedgerSnapshot)
+            }
             let hosts: Set<String> = status == .blocked ? ["instagram.com"] : []
             try hostBlocker.applyBlockedHosts(hosts)
             return .reconciledV1(status: status)
         }
 
-        try enforceFailClosedFallback()
+        try enforceFailClosedFallback(at: now)
         return .corruptedOrUnreadable
     }
 
-    private func enforceFailClosedFallback() throws {
-        let failClosedHosts = validHosts(from: lastKnownCommittedHosts.union(fallbackBlockedHosts))
+    private func enforceFailClosedFallback(at now: Date) throws {
+        let failClosedHosts = resolveFailClosedHosts(at: now)
         if !failClosedHosts.isEmpty {
             try hostBlocker.applyBlockedHosts(failClosedHosts)
         }
+    }
+
+    private func resolveFailClosedHosts(at now: Date) -> Set<String> {
+        if let ledger {
+            do {
+                if let snapshot = try ledger.load() {
+                    let activeFromLedger = Set(
+                        snapshot.records
+                            .filter { $0.isActive(at: now) }
+                            .map(\.host)
+                    )
+                    return validHosts(from: activeFromLedger.union(lastKnownCommittedHosts))
+                }
+                // No ledger file initialized yet (fresh install or pre-v2 state) -> apply configured fallback
+                return validHosts(from: lastKnownCommittedHosts.union(fallbackBlockedHosts))
+            } catch {
+                // Ledger itself is corrupted/unreadable -> fail closed with memory cache + fallback
+                return validHosts(from: lastKnownCommittedHosts.union(fallbackBlockedHosts))
+            }
+        }
+        return validHosts(from: lastKnownCommittedHosts.union(fallbackBlockedHosts))
     }
 
     private func validHosts(from rawHosts: Set<String>) -> Set<String> {

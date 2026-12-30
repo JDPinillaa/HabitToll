@@ -4,6 +4,7 @@ public enum TollError: Error {
     case invalidHabitTitle
     case invalidRewardTitle
     case invalidRewardHost(String)
+    case protectedSystemDomain(String)
     case duplicateRewardHost(String)
     case invalidCondition(String)
     case invalidGrant

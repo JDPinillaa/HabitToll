@@ -428,6 +428,9 @@ public final class TollEngine {
         guard Self.isValidHost(normalizedHost) else {
             throw TollError.invalidRewardHost(reward.host)
         }
+        guard !SystemDomainPolicy().isProtected(normalizedHost) else {
+            throw TollError.protectedSystemDomain(reward.host)
+        }
 
         let duplicateHost = state.rewards.contains {
             $0.id != existingID && $0.host == normalizedHost

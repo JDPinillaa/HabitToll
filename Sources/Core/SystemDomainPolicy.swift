@@ -23,12 +23,13 @@ public struct SystemDomainPolicy: Sendable {
         "verisign.com",
         "entrust.net",
         "ntp.org",
-        // Reserved local / special-use suffixes (RFC 6761 / 8375)
+        // Reserved local / private / special-use suffixes (RFC 6761 / 8375 / ICANN)
         "local",
         "localhost",
         "localdomain",
         "arpa",
-        "home.arpa"
+        "home.arpa",
+        "internal"
     ]
 
     public init() {}
