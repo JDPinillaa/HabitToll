@@ -23,6 +23,10 @@ let package = Package(
         .executable(
             name: "HabitTollHelper",
             targets: ["HabitTollHelper"]
+        ),
+        .executable(
+            name: "HabitTollApp",
+            targets: ["HabitTollApp"]
         )
     ],
     targets: [
@@ -45,6 +49,11 @@ let package = Package(
             dependencies: ["Core", "Blocker", "HelperCore"],
             path: "Sources/Helper"
         ),
+        .executableTarget(
+            name: "HabitTollApp",
+            dependencies: ["Core", "Blocker", "HelperCore"],
+            path: "Sources/App"
+        ),
         .testTarget(
             name: "CoreTests",
             dependencies: ["Core"],
@@ -59,6 +68,11 @@ let package = Package(
             name: "HelperTests",
             dependencies: ["HelperCore", "Blocker", "Core"],
             path: "Tests/HelperTests"
+        ),
+        .testTarget(
+            name: "AppTests",
+            dependencies: ["HabitTollApp", "HelperCore", "Blocker", "Core"],
+            path: "Tests/AppTests"
         )
     ]
 )
