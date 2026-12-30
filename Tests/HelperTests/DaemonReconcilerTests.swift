@@ -71,7 +71,7 @@ final class DaemonReconcilerTests: XCTestCase {
         let status = try reconciler.reconcileOnce()
 
         XCTAssertEqual(status, .unlocked(endTime: end, remaining: 15 * 60))
-        XCTAssertEqual(blocker.events, [])
+        XCTAssertEqual(blocker.events, [.unblock])
     }
 
     func testExpiredUnlockRelocksWithoutMutatingStateFileOwnershipOrBytes() throws {
@@ -122,6 +122,49 @@ final class DaemonReconcilerTests: XCTestCase {
         XCTAssertEqual(blocker.events, [.block])
     }
 
+    func testCoordinatorSerializesReconcileAndOperationsAndConvergesBlockedHostsDuringValidUnlock() throws {
+        let hostsURL = tempDir.appendingPathComponent("hosts")
+        let backupDir = tempDir.appendingPathComponent("backups", isDirectory: true)
+        let initialHosts = "127.0.0.1\tlocalhost\n"
+        try initialHosts.write(to: hostsURL, atomically: true, encoding: .utf8)
+
+        let flusher = CountingFlusher()
+        let hostsStore = FileSystemHostsStore(hostsFileURL: hostsURL, backupDirectoryURL: backupDir)
+        let localExecutor = LocalHostsOperationExecutor(hostsStore: hostsStore, dnsFlusher: flusher)
+        let hostsBlocker = try HostsBlocker(domains: ["instagram.com"], executor: localExecutor)
+        let reconciler = DaemonReconciler(
+            stateStore: FileStateStore(fileURL: stateURL),
+            blocker: hostsBlocker,
+            clock: clock,
+            calendar: calendar
+        )
+        let coordinator = HelperCoordinator(executor: localExecutor, reconciler: reconciler)
+
+        // Start blocked
+        XCTAssertEqual(try coordinator.reconcileOnce(), .blocked)
+        XCTAssertTrue(try String(contentsOf: hostsURL, encoding: .utf8).contains("0.0.0.0 instagram.com"))
+        XCTAssertEqual(flusher.count, 1)
+
+        // Persist valid active unlock while hosts is still blocked -> reconcile converges to unblocked!
+        let start = clock.now()
+        let end = start.addingTimeInterval(20 * 60)
+        let activeState = SessionState(
+            day: CalendarDay(date: start, calendar: calendar),
+            completedHabits: Set(Habit.allCases),
+            unlockUsedForDay: true,
+            activeUnlock: UnlockWindow(startedAt: start, endTime: end)
+        )
+        try SessionStateCodec().encode(activeState).write(to: stateURL)
+
+        XCTAssertEqual(try coordinator.reconcileOnce(), .unlocked(endTime: end, remaining: 20 * 60))
+        XCTAssertEqual(try String(contentsOf: hostsURL, encoding: .utf8), initialHosts)
+        XCTAssertEqual(flusher.count, 2)
+
+        // Second reconcile while already unblocked is idempotent (no extra flush)
+        XCTAssertEqual(try coordinator.reconcileOnce(), .unlocked(endTime: end, remaining: 20 * 60))
+        XCTAssertEqual(flusher.count, 2)
+    }
+
     private func makeReconciler() -> DaemonReconciler {
         DaemonReconciler(
             stateStore: FileStateStore(fileURL: stateURL),
@@ -162,5 +205,13 @@ private final class RecordingBlocker: Blocker {
 
     func unblock() throws {
         events.append(.unblock)
+    }
+}
+
+private final class CountingFlusher: DNSFlushing {
+    private(set) var count = 0
+
+    func flushDNSCache() throws {
+        count += 1
     }
 }

@@ -157,7 +157,9 @@ final class UnixSocketHelperTests: XCTestCase {
 
     func testSlowlorisClientTimesOutWithinCumulativeDeadlineAndServerStaysResponsive() throws {
         let store = FileSystemHostsStore(hostsFileURL: hostsURL, backupDirectoryURL: backupDir)
-        let executor = LocalHostsOperationExecutor(hostsStore: store, dnsFlusher: flusher)
+        let executor = HelperCoordinator(
+            executor: LocalHostsOperationExecutor(hostsStore: store, dnsFlusher: flusher)
+        )
         let server = UnixSocketHelperServer(
             socketPath: socketPath,
             authorizer: AllowedUIDPeerAuthorizer(allowedUID: geteuid()),
@@ -212,6 +214,63 @@ final class UnixSocketHelperTests: XCTestCase {
         let elapsed = Date().timeIntervalSince(start)
 
         XCTAssertLessThan(elapsed, 3.5, "Slowloris client held server beyond cumulative 1s deadline")
+        XCTAssertTrue(try String(contentsOf: hostsURL, encoding: .utf8).contains("0.0.0.0 instagram.com"))
+        wait(for: [slowDone], timeout: 5)
+    }
+
+    func testSlowClientDoesNotBlockConcurrentLegitimateClient() throws {
+        let store = FileSystemHostsStore(hostsFileURL: hostsURL, backupDirectoryURL: backupDir)
+        let executor = HelperCoordinator(
+            executor: LocalHostsOperationExecutor(hostsStore: store, dnsFlusher: flusher)
+        )
+        let server = UnixSocketHelperServer(
+            socketPath: socketPath,
+            authorizer: AllowedUIDPeerAuthorizer(allowedUID: geteuid()),
+            executor: executor,
+            ioTimeoutSeconds: 3
+        )
+        try server.start()
+        defer { server.stop() }
+
+        let slowConnected = expectation(description: "slow client connected")
+        let slowDone = expectation(description: "slow client finished")
+        let targetSocketPath = socketPath!
+        DispatchQueue.global().async {
+            let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+            defer {
+                if fd >= 0 { _ = close(fd) }
+                slowDone.fulfill()
+            }
+            var addr = sockaddr_un()
+            addr.sun_family = sa_family_t(AF_UNIX)
+            let pathBytes = Array(targetSocketPath.utf8CString)
+            withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+                for (i, byte) in pathBytes.enumerated() {
+                    raw[i] = UInt8(bitPattern: byte)
+                }
+            }
+            let connected = withUnsafePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                    Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            guard connected == 0 else {
+                slowConnected.fulfill()
+                return
+            }
+            var len = UInt32(40).bigEndian
+            _ = withUnsafeBytes(of: &len) { Darwin.write(fd, $0.baseAddress!, 4) }
+            slowConnected.fulfill()
+            usleep(1_500_000)
+        }
+
+        wait(for: [slowConnected], timeout: 2)
+        let start = Date()
+        let client = UnixSocketHelperClient(socketPath: socketPath, ioTimeoutSeconds: 3)
+        try client.execute(.block(domains: ["instagram.com"]))
+        let elapsed = Date().timeIntervalSince(start)
+
+        XCTAssertLessThan(elapsed, 0.75, "Slow client blocked legitimate client from proceeding concurrently")
         XCTAssertTrue(try String(contentsOf: hostsURL, encoding: .utf8).contains("0.0.0.0 instagram.com"))
         wait(for: [slowDone], timeout: 5)
     }

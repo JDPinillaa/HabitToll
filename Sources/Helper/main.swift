@@ -4,21 +4,6 @@ import Darwin
 import Foundation
 import HelperCore
 
-private final class SerializedOperationExecutor: HelperOperationExecuting, @unchecked Sendable {
-    private let queue = DispatchQueue(label: "com.habittoll.helper.executor")
-    private let wrapped: HelperOperationExecuting
-
-    init(wrapped: HelperOperationExecuting) {
-        self.wrapped = wrapped
-    }
-
-    func execute(_ operation: HelperOperation) throws {
-        try queue.sync {
-            try wrapped.execute(operation)
-        }
-    }
-}
-
 private struct HelperCLIOptions {
     static let defaultSocketPath = "/var/run/habittoll-helper.sock"
     static let defaultReconcileIntervalSeconds = 15
@@ -164,6 +149,7 @@ struct HabitTollHelperMain {
         intSource.resume()
 
         do {
+            let allowedDomains = try DomainExpander().expand(.instagram)
             let hostsStore = FileSystemHostsStore(
                 hostsFileURL: hostsFileURL,
                 backupDirectoryURL: backupDirectoryURL,
@@ -173,14 +159,33 @@ struct HabitTollHelperMain {
                 hostsStore: hostsStore,
                 dnsFlusher: SystemDNSFlusher()
             )
-            let serializedExecutor = SerializedOperationExecutor(wrapped: localExecutor)
-            let blocker = try HostsBlocker(site: .instagram, executor: serializedExecutor)
+            let policyExecutor = try AllowedDomainsExecutor(
+                allowedDomains: allowedDomains,
+                wrapped: localExecutor
+            )
+
+            let reconciler: DaemonReconciler?
+            if let stateFilePath = options.stateFilePath {
+                let blocker = try HostsBlocker(domains: allowedDomains, executor: policyExecutor)
+                reconciler = DaemonReconciler(
+                    stateStore: FileStateStore(fileURL: URL(fileURLWithPath: stateFilePath)),
+                    blocker: blocker,
+                    configuration: HabitTollConfiguration(unlockDuration: options.unlockDurationSeconds)
+                )
+            } else {
+                reconciler = nil
+            }
+
+            let coordinator = HelperCoordinator(
+                executor: policyExecutor,
+                reconciler: reconciler
+            )
 
             let socketMode: mode_t = options.allowedGID != nil ? 0o660 : 0o600
             let server = UnixSocketHelperServer(
                 socketPath: options.socketPath,
                 authorizer: AllowedUIDPeerAuthorizer(allowedUID: options.allowedUID, allowRoot: true),
-                executor: serializedExecutor,
+                executor: coordinator,
                 socketMode: socketMode,
                 socketOwnerGroup: options.allowedGID
             )
@@ -189,12 +194,7 @@ struct HabitTollHelperMain {
 
             var timer: DispatchSourceTimer?
             var reconcileQueue: DispatchQueue?
-            if let stateFilePath = options.stateFilePath {
-                let reconciler = DaemonReconciler(
-                    stateStore: FileStateStore(fileURL: URL(fileURLWithPath: stateFilePath)),
-                    blocker: blocker,
-                    configuration: HabitTollConfiguration(unlockDuration: options.unlockDurationSeconds)
-                )
+            if reconciler != nil {
                 let queue = DispatchQueue(label: "com.habittoll.helper.reconcile")
                 reconcileQueue = queue
 
@@ -205,7 +205,7 @@ struct HabitTollHelperMain {
                 )
                 dispatchTimer.setEventHandler {
                     do {
-                        _ = try reconciler.reconcileOnce()
+                        _ = try coordinator.reconcileOnce()
                     } catch {
                         fputs("Reconcile failed: \(error)\n", stderr)
                     }

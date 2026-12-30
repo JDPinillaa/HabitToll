@@ -13,7 +13,10 @@ public final class UnixSocketHelperServer: @unchecked Sendable {
     private let codec: HelperFrameCodec
     private let stateLock = NSLock()
     private let acceptQueue: DispatchQueue
+    private let clientQueue: DispatchQueue
     private let acceptGroup = DispatchGroup()
+    private let clientGroup = DispatchGroup()
+    private let clientSemaphore: DispatchSemaphore
 
     private var serverFD: Int32 = -1
     private var wakeupReadFD: Int32 = -1
@@ -27,6 +30,7 @@ public final class UnixSocketHelperServer: @unchecked Sendable {
         socketMode: mode_t = 0o600,
         socketOwnerGroup: gid_t? = nil,
         ioTimeoutSeconds: Int = 5,
+        maxConcurrentClients: Int = 4,
         codec: HelperFrameCodec = HelperFrameCodec()
     ) {
         self.socketPath = socketPath
@@ -36,7 +40,12 @@ public final class UnixSocketHelperServer: @unchecked Sendable {
         self.socketOwnerGroup = socketOwnerGroup
         self.ioTimeoutSeconds = ioTimeoutSeconds
         self.codec = codec
-        self.acceptQueue = DispatchQueue(label: "com.habittoll.helper.socket-server")
+        self.acceptQueue = DispatchQueue(label: "com.habittoll.helper.socket-accept")
+        self.clientQueue = DispatchQueue(
+            label: "com.habittoll.helper.socket-clients",
+            attributes: .concurrent
+        )
+        self.clientSemaphore = DispatchSemaphore(value: max(maxConcurrentClients, 1))
     }
 
     deinit {
@@ -147,6 +156,7 @@ public final class UnixSocketHelperServer: @unchecked Sendable {
         guard let fds = fdsToClose else { return }
 
         acceptGroup.wait()
+        clientGroup.wait()
         _ = close(fds.server)
         _ = close(fds.wakeRead)
         _ = close(fds.wakeWrite)
@@ -212,7 +222,30 @@ public final class UnixSocketHelperServer: @unchecked Sendable {
                     }
                     break
                 }
-                handleClient(clientFD)
+                if clientSemaphore.wait(timeout: .now()) == .success {
+                    let group = clientGroup
+                    let semaphore = clientSemaphore
+                    group.enter()
+                    clientQueue.async { [weak self] in
+                        defer {
+                            semaphore.signal()
+                            group.leave()
+                        }
+                        guard let self else {
+                            _ = close(clientFD)
+                            return
+                        }
+                        self.handleClient(clientFD)
+                    }
+                } else {
+                    if (try? UnixSocketIO.configureSocket(clientFD, timeoutSeconds: 1)) != nil,
+                       let framed = try? codec.encode(
+                           HelperResponse.error(code: .operationFailed, message: "Server busy")
+                       ) {
+                        try? UnixSocketIO.writeAll(to: clientFD, data: framed, timeoutSeconds: 1)
+                    }
+                    _ = close(clientFD)
+                }
             } else if (pollFDs[0].revents & Int16(POLLERR | POLLHUP | POLLNVAL)) != 0 {
                 break
             }

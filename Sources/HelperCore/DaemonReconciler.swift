@@ -38,6 +38,7 @@ public final class DaemonReconciler {
                 configuration: configuration
             )
             if case .unlocked = evaluated {
+                try blocker.unblock()
                 return evaluated
             }
         }

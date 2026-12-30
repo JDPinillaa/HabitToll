@@ -11,7 +11,20 @@ if [[ "$(id -u)" -ne 0 ]]; then
     exit 1
 fi
 
-launchctl bootout "system/${LABEL}" 2>/dev/null || true
+if launchctl print "system/${LABEL}" >/dev/null 2>&1; then
+    launchctl bootout "system/${LABEL}"
+    for _ in $(seq 1 50); do
+        if ! launchctl print "system/${LABEL}" >/dev/null 2>&1; then
+            break
+        fi
+        sleep 0.1
+    done
+    if launchctl print "system/${LABEL}" >/dev/null 2>&1; then
+        echo "Error: failed to stop ${LABEL} daemon; refusing to remove files while running." >&2
+        exit 1
+    fi
+fi
+
 rm -f "$PLIST_DEST" "$HELPER_DEST"
 if [[ ! -L "$SOCKET_PATH" && -S "$SOCKET_PATH" ]]; then
     rm -f "$SOCKET_PATH"
