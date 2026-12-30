@@ -17,21 +17,49 @@ struct ContentView: View {
         .frame(minWidth: 420, idealWidth: 440)
     }
 
+    private var statusColor: Color {
+        switch viewModel.enforcementState {
+        case .unverified:
+            return .orange
+        case .blockedConfirmed:
+            return .red
+        case .unlockedConfirmed:
+            return .green
+        }
+    }
+
+    private var statusSymbol: String {
+        switch viewModel.enforcementState {
+        case .unverified:
+            return "exclamationmark.shield.fill"
+        case .blockedConfirmed:
+            return "lock.shield.fill"
+        case .unlockedConfirmed:
+            return "lock.open.fill"
+        }
+    }
+
     private var statusHeader: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                Image(systemName: viewModel.isBlocked ? "lock.shield.fill" : "lock.open.fill")
+                Image(systemName: statusSymbol)
                     .font(.system(size: 28, weight: .semibold))
-                    .foregroundStyle(viewModel.isBlocked ? Color.red : Color.green)
+                    .foregroundStyle(statusColor)
                     .frame(width: 44, height: 44)
                     .background(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill((viewModel.isBlocked ? Color.red : Color.green).opacity(0.12))
+                            .fill(statusColor.opacity(0.12))
                     )
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(viewModel.statusHeadline)
-                        .font(.title3.weight(.semibold))
+                    HStack(spacing: 8) {
+                        Text(viewModel.statusHeadline)
+                            .font(.title3.weight(.semibold))
+                        if viewModel.isBusy {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
                     Text(viewModel.statusSubtitle)
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -69,7 +97,7 @@ struct ContentView: View {
                         value: Double(viewModel.completedCount),
                         total: Double(viewModel.totalHabitsCount)
                     )
-                    .tint(viewModel.unlockUsedForDay ? .secondary : .accentColor)
+                    .tint(viewModel.canToggleHabits ? .accentColor : .secondary)
                 }
                 .padding(.top, 4)
             }
@@ -92,7 +120,7 @@ struct ContentView: View {
                         habit: habit,
                         isCompleted: viewModel.completedHabits.contains(habit),
                         isEnabled: viewModel.canToggleHabits,
-                        action: { viewModel.toggleHabit(habit) }
+                        action: { viewModel.triggerToggleHabit(habit) }
                     )
                 }
             }
@@ -110,24 +138,30 @@ struct ContentView: View {
             }
 
             if viewModel.isHelperUnavailable {
-                Text("sudo ./scripts/install-helper.sh")
-                    .font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(Color(nsColor: .textBackgroundColor))
-                    )
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Desde la carpeta del repositorio:")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("sudo ./scripts/install-helper.sh")
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color(nsColor: .textBackgroundColor))
+                        )
+                }
             }
 
             HStack {
                 Spacer()
                 Button("Reintentar") {
-                    viewModel.reconcile(forceSync: true)
+                    viewModel.triggerReconcile(forceSync: true)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .disabled(viewModel.isBusy)
             }
         }
         .padding(12)
@@ -139,15 +173,16 @@ struct ContentView: View {
 
     private var footerBar: some View {
         HStack {
-            Text("Bloqueo activo por defecto")
+            Text(viewModel.isVerified ? "Bloqueo activo por defecto" : "Sincronización requerida")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer()
             Button("Sincronizar") {
-                viewModel.reconcile(forceSync: true)
+                viewModel.triggerReconcile(forceSync: true)
             }
             .buttonStyle(.borderless)
             .font(.caption.weight(.medium))
+            .disabled(viewModel.isBusy)
         }
     }
 }

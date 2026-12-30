@@ -62,11 +62,11 @@ public enum AppErrorPresenter {
 
     public static func message(for error: Error) -> String {
         if case .rollbackFailed = error as? HabitTollError {
-            return "Error crítico: falló el desbloqueo y no se pudo revertir el bloqueo. Sincroniza de nuevo o ejecuta scripts/restore-hosts.sh."
+            return "Error crítico: falló el desbloqueo y no se pudo confirmar el rebloqueo en /etc/hosts. Pulsa Reintentar para forzar el bloqueo o verifica el estado del helper privilegiado."
         }
 
         if case .persistenceFailed = error as? HabitTollError {
-            return "El bloqueo sigue activo, pero no se pudo guardar el estado local."
+            return "El bloqueo se aplicó correctamente, pero no se pudo guardar el estado local."
         }
 
         let root = unwrapUnderlyingError(error)
@@ -74,30 +74,30 @@ public enum AppErrorPresenter {
             switch transportError {
             case let .socketFailed(operation, code)
                 where operation == "connect" && (code == ENOENT || code == ECONNREFUSED):
-                return "El helper privilegiado no está activo. Instálalo con sudo ./scripts/install-helper.sh para aplicar el bloqueo."
+                return "El helper privilegiado no está activo. Desde la carpeta del repositorio, compila e instala el helper con sudo ./scripts/install-helper.sh para aplicar el bloqueo."
             case let .socketFailed(operation, code) where operation == "connect" && code == EACCES:
-                return "No hay permisos para conectar con el helper privilegiado. Reinstálalo desde tu usuario con sudo ./scripts/install-helper.sh."
+                return "No hay permisos para conectar con el helper privilegiado. Desde la carpeta del repositorio, reinstálalo desde tu usuario con sudo ./scripts/install-helper.sh."
             case let .serverError(code, _):
                 switch code {
                 case .unauthorized:
                     return "El helper privilegiado rechazó la conexión por permisos de usuario."
                 case .malformedHosts:
-                    return "Los marcadores de HabitToll en /etc/hosts están dañados. Restaura el archivo con sudo ./scripts/restore-hosts.sh."
+                    return "Los marcadores de HabitToll en /etc/hosts están dañados. Desde la carpeta del repositorio, restaura un respaldo limpio de /var/backups/habittoll con sudo ./scripts/restore-hosts.sh --from-backup <archivo> o corrige los marcadores manualmente."
                 case .invalidDomain, .invalidRequest:
                     return "El helper rechazó la operación por validación de seguridad."
                 case .operationFailed:
-                    return "El helper no pudo actualizar /etc/hosts o vaciar la caché DNS."
+                    return "El helper no pudo actualizar /etc/hosts o vaciar la caché DNS. Pulsa Reintentar."
                 }
             default:
-                return "No se pudo comunicar con el helper privilegiado. Intenta sincronizar de nuevo."
+                return "No se pudo comunicar con el helper privilegiado. Pulsa Reintentar para verificar el estado."
             }
         }
 
         if case .malformedBlockMarkers = root as? BlockerError {
-            return "Los marcadores de HabitToll en /etc/hosts están dañados. Restaura el archivo con sudo ./scripts/restore-hosts.sh."
+            return "Los marcadores de HabitToll en /etc/hosts están dañados. Desde la carpeta del repositorio, restaura un respaldo limpio de /var/backups/habittoll con sudo ./scripts/restore-hosts.sh --from-backup <archivo> o corrige los marcadores manualmente."
         }
 
-        return "Ocurrió un error al actualizar el estado del bloqueo. El acceso permanece bloqueado por seguridad."
+        return "No se pudo confirmar el estado del bloqueo. Pulsa Reintentar para sincronizar con el helper."
     }
 
     private static func unwrapUnderlyingError(_ error: Error) -> Error {

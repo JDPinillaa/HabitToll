@@ -32,4 +32,21 @@ public enum AppEnvironment {
             blocker: blocker
         )
     }
+
+    public static func makeLiveService(
+        socketPath: String = defaultSocketPath,
+        stateFileURL: URL = defaultStateFileURL(),
+        clock: Clock = SystemClock(),
+        calendar: Calendar = .current,
+        configuration: HabitTollConfiguration = .default
+    ) throws -> HabitTollEngineService {
+        let engine = try makeLiveEngine(
+            socketPath: socketPath,
+            stateFileURL: stateFileURL,
+            clock: clock,
+            calendar: calendar,
+            configuration: configuration
+        )
+        return HabitTollEngineService(engine: engine)
+    }
 }

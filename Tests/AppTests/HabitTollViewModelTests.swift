@@ -12,7 +12,7 @@ final class HabitTollViewModelTests: XCTestCase {
     private var calendar: Calendar!
     private var store: FakeAppStateStore!
     private var blocker: FakeAppBlocker!
-    private var engine: HabitTollEngine!
+    private var service: HabitTollEngineService!
     private var viewModel: HabitTollViewModel!
 
     override func setUp() async throws {
@@ -23,24 +23,30 @@ final class HabitTollViewModelTests: XCTestCase {
         clock = FakeAppClock(now: makeDate(year: 2026, month: 12, day: 30, hour: 9, minute: 0))
         store = FakeAppStateStore()
         blocker = FakeAppBlocker()
-        engine = HabitTollEngine(
+        let engine = HabitTollEngine(
             clock: clock,
             calendar: calendar,
             configuration: .default,
             store: store,
             blocker: blocker
         )
+        service = HabitTollEngineService(engine: engine)
         viewModel = HabitTollViewModel(
-            engine: engine,
+            service: service,
             clock: clock,
             calendar: calendar,
             configuration: .default
         )
     }
 
-    func testInitialReconcileStartsBlockedWithSpanishCopyAndAllowsTogglingHabits() {
-        viewModel.reconcile()
+    func testStartsUnverifiedUntilReconcileConfirmsBlockOffMainThread() async {
+        XCTAssertEqual(viewModel.enforcementState, .unverified)
+        XCTAssertFalse(viewModel.canToggleHabits)
+        XCTAssertEqual(viewModel.statusHeadline, "Estado de bloqueo no verificado")
 
+        await viewModel.reconcile()
+
+        XCTAssertEqual(viewModel.enforcementState, .blockedConfirmed)
         XCTAssertTrue(viewModel.isBlocked)
         XCTAssertTrue(viewModel.canToggleHabits)
         XCTAssertEqual(viewModel.completedCount, 0)
@@ -48,21 +54,22 @@ final class HabitTollViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.formattedRemainingTime)
         XCTAssertNil(viewModel.errorMessage)
         XCTAssertEqual(blocker.events, [.block])
+        XCTAssertEqual(blocker.calledOnMainThread, [false])
     }
 
-    func testCompletingAllThreeHabitsUnlocksAndShowsCountdown() {
-        viewModel.reconcile()
+    func testCompletingAllThreeHabitsUnlocksOffMainThreadAndShowsCountdown() async {
+        await viewModel.reconcile()
         blocker.reset()
 
-        viewModel.toggleHabit(.coldShower)
+        await viewModel.toggleHabit(.coldShower)
         XCTAssertTrue(viewModel.isBlocked)
         XCTAssertEqual(viewModel.completedCount, 1)
 
-        viewModel.toggleHabit(.gym)
+        await viewModel.toggleHabit(.gym)
         XCTAssertTrue(viewModel.isBlocked)
         XCTAssertEqual(viewModel.completedCount, 2)
 
-        viewModel.toggleHabit(.studyOneHour)
+        await viewModel.toggleHabit(.studyOneHour)
         XCTAssertFalse(viewModel.isBlocked)
         XCTAssertFalse(viewModel.canToggleHabits)
         XCTAssertEqual(viewModel.completedCount, 3)
@@ -70,25 +77,27 @@ final class HabitTollViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.formattedRemainingTime, "20:00")
         XCTAssertEqual(viewModel.remainingProgress, 1.0, accuracy: 0.001)
         XCTAssertEqual(blocker.events, [.unblock])
+        XCTAssertEqual(blocker.calledOnMainThread, [false])
     }
 
-    func testTickUpdatesCountdownAndAutomaticallyRelocksAtEndTime() {
-        viewModel.reconcile()
-        viewModel.toggleHabit(.coldShower)
-        viewModel.toggleHabit(.gym)
-        viewModel.toggleHabit(.studyOneHour)
+    func testTickUpdatesCountdownAndAutomaticallyRelocksAtEndTime() async {
+        await viewModel.reconcile()
+        await viewModel.toggleHabit(.coldShower)
+        await viewModel.toggleHabit(.gym)
+        await viewModel.toggleHabit(.studyOneHour)
         blocker.reset()
 
         clock.advance(by: 5 * 60 + 15)
-        viewModel.tick()
+        await viewModel.tick()
 
         XCTAssertFalse(viewModel.isBlocked)
         XCTAssertEqual(viewModel.formattedRemainingTime, "14:45")
         XCTAssertEqual(blocker.events, [])
 
         clock.advance(by: 14 * 60 + 45)
-        viewModel.tick()
+        await viewModel.tick()
 
+        XCTAssertEqual(viewModel.enforcementState, .blockedConfirmed)
         XCTAssertTrue(viewModel.isBlocked)
         XCTAssertTrue(viewModel.unlockUsedForDay)
         XCTAssertFalse(viewModel.canToggleHabits)
@@ -96,34 +105,60 @@ final class HabitTollViewModelTests: XCTestCase {
         XCTAssertEqual(blocker.events, [.block])
     }
 
-    func testTickOnNewCalendarDayResetsHabitsAutomatically() {
-        viewModel.reconcile()
-        viewModel.toggleHabit(.coldShower)
-        viewModel.toggleHabit(.gym)
-        viewModel.toggleHabit(.studyOneHour)
+    func testTickOnNewCalendarDayResetsHabitsAutomatically() async {
+        await viewModel.reconcile()
+        await viewModel.toggleHabit(.coldShower)
+        await viewModel.toggleHabit(.gym)
+        await viewModel.toggleHabit(.studyOneHour)
 
         clock.advance(by: 20 * 60)
-        viewModel.tick()
+        await viewModel.tick()
         XCTAssertTrue(viewModel.unlockUsedForDay)
 
         clock.set(makeDate(year: 2026, month: 12, day: 31, hour: 0, minute: 0))
-        viewModel.tick()
+        await viewModel.tick()
 
-        XCTAssertTrue(viewModel.isBlocked)
+        XCTAssertEqual(viewModel.enforcementState, .blockedConfirmed)
         XCTAssertFalse(viewModel.unlockUsedForDay)
         XCTAssertEqual(viewModel.completedHabits, [])
         XCTAssertTrue(viewModel.canToggleHabits)
     }
 
-    func testHelperConnectionFailureShowsSpanishErrorAndStaysFailClosed() {
+    func testHelperConnectionFailureShowsUnverifiedStateAndDisablesHabits() async {
         blocker.blockError = HelperTransportError.socketFailed(operation: "connect", code: ENOENT)
 
-        viewModel.reconcile()
+        await viewModel.reconcile()
 
+        XCTAssertEqual(viewModel.enforcementState, .unverified)
         XCTAssertTrue(viewModel.isBlocked)
         XCTAssertTrue(viewModel.isHelperUnavailable)
+        XCTAssertFalse(viewModel.canToggleHabits)
+        XCTAssertEqual(viewModel.statusHeadline, "Estado de bloqueo no verificado")
         XCTAssertNotNil(viewModel.errorMessage)
         XCTAssertTrue(viewModel.errorMessage?.contains("helper") == true)
+        XCTAssertTrue(viewModel.errorMessage?.contains("carpeta del repositorio") == true)
+    }
+
+    func testRecoveryMessagesSeparateFailClosedRollbackFromRestoreBackup() {
+        let rollbackMsg = AppErrorPresenter.message(
+            for: HabitTollError.rollbackFailed(
+                unblockError: HelperTransportError.truncatedFrame,
+                persistError: nil,
+                reblockError: HelperTransportError.truncatedFrame
+            )
+        )
+        XCTAssertFalse(
+            rollbackMsg.contains("restore-hosts.sh"),
+            "rollbackFailed must never recommend restore-hosts.sh (which removes the block)"
+        )
+
+        let malformedMsg = AppErrorPresenter.message(
+            for: HelperTransportError.serverError(code: .malformedHosts, message: "Malformed")
+        )
+        XCTAssertTrue(
+            malformedMsg.contains("--from-backup"),
+            "malformedHosts guidance must specify --from-backup since bare restore-hosts.sh rejects malformed markers"
+        )
     }
 
     func testSpanishPresentationMetadataAndTimeFormatter() {
@@ -152,16 +187,31 @@ final class HabitTollViewModelTests: XCTestCase {
     }
 }
 
-private final class FakeAppClock: Clock {
+private final class FakeAppClock: Clock, @unchecked Sendable {
+    private let lock = NSLock()
     private var current: Date
 
     init(now: Date) {
         self.current = now
     }
 
-    func now() -> Date { current }
-    func set(_ date: Date) { current = date }
-    func advance(by interval: TimeInterval) { current = current.addingTimeInterval(interval) }
+    func now() -> Date {
+        lock.lock()
+        defer { lock.unlock() }
+        return current
+    }
+
+    func set(_ date: Date) {
+        lock.lock()
+        current = date
+        lock.unlock()
+    }
+
+    func advance(by interval: TimeInterval) {
+        lock.lock()
+        current = current.addingTimeInterval(interval)
+        lock.unlock()
+    }
 }
 
 private final class FakeAppStateStore: StateStore {
@@ -176,19 +226,46 @@ private final class FakeAppBlocker: Blocker {
         case unblock
     }
 
-    private(set) var events: [Event] = []
+    private let lock = NSLock()
+    private var _events: [Event] = []
+    private var _calledOnMainThread: [Bool] = []
     var blockError: Error?
     var unblockError: Error?
 
+    var events: [Event] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _events
+    }
+
+    var calledOnMainThread: [Bool] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _calledOnMainThread
+    }
+
     func block() throws {
-        events.append(.block)
-        if let blockError { throw blockError }
+        lock.lock()
+        _events.append(.block)
+        _calledOnMainThread.append(Thread.isMainThread)
+        let err = blockError
+        lock.unlock()
+        if let err { throw err }
     }
 
     func unblock() throws {
-        events.append(.unblock)
-        if let unblockError { throw unblockError }
+        lock.lock()
+        _events.append(.unblock)
+        _calledOnMainThread.append(Thread.isMainThread)
+        let err = unblockError
+        lock.unlock()
+        if let err { throw err }
     }
 
-    func reset() { events.removeAll() }
+    func reset() {
+        lock.lock()
+        _events.removeAll()
+        _calledOnMainThread.removeAll()
+        lock.unlock()
+    }
 }
