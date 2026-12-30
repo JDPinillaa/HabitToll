@@ -31,7 +31,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
         tickTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                await self?.viewModel.tick()
+                guard let self, !self.viewModel.isBusy else { return }
+                await self.viewModel.tick()
             }
         }
 

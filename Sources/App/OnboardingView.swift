@@ -5,16 +5,20 @@ struct OnboardingView: View {
     @ObservedObject var viewModel: TollViewModel
 
     @State private var step: Int = 1
+    @State private var draftHabits: [HabitItem] = []
+    @State private var draftRewards: [Reward] = []
     @State private var customHabitTitle: String = ""
     @State private var customHabitSubtitle: String = ""
     @State private var selectedSymbol: String = "checkmark.circle.fill"
-    @State private var showingRewardSheet: Bool = false
+    @State private var showingNewRewardSheet: Bool = false
+    @State private var editingDraftReward: Reward?
+    @State private var localValidationError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             header
 
-            if let errorMessage = viewModel.errorMessage {
+            if let errorMessage = localValidationError ?? viewModel.errorMessage {
                 ErrorBannerView(viewModel: viewModel, message: errorMessage)
             }
 
@@ -30,10 +34,38 @@ struct OnboardingView: View {
             navigationFooter
         }
         .padding(24)
-        .sheet(isPresented: $showingRewardSheet) {
+        .onAppear {
+            if draftHabits.isEmpty && !viewModel.habits.isEmpty {
+                draftHabits = viewModel.habits
+            }
+            if draftRewards.isEmpty && !viewModel.rewards.isEmpty {
+                draftRewards = viewModel.rewards
+            }
+        }
+        .sheet(isPresented: $showingNewRewardSheet) {
             RewardEditorSheet(
                 viewModel: viewModel,
-                existingReward: nil
+                existingReward: nil,
+                draftHabits: draftHabits,
+                existingDraftRewards: draftRewards,
+                onSaveDraft: { validated in
+                    draftRewards.append(validated)
+                    localValidationError = nil
+                }
+            )
+        }
+        .sheet(item: $editingDraftReward) { reward in
+            RewardEditorSheet(
+                viewModel: viewModel,
+                existingReward: reward,
+                draftHabits: draftHabits,
+                existingDraftRewards: draftRewards,
+                onSaveDraft: { validated in
+                    if let idx = draftRewards.firstIndex(where: { $0.id == validated.id }) {
+                        draftRewards[idx] = validated
+                    }
+                    localValidationError = nil
+                }
             )
         }
     }
@@ -55,8 +87,8 @@ struct OnboardingView: View {
 
             Text(
                 step == 1
-                    ? "Define tus propios hábitos diarios. Más adelante decidirás cuáles desbloquean cada sitio."
-                    : "Cada sitio bloqueado se desbloquea solo cuando cumples sus hábitos. Mientras dure el compromiso, no podrás borrarlo ni debilitarlo."
+                    ? "Define tus propios hábitos diarios. Puedes editar o quitar cualquier elemento libremente antes de activar."
+                    : "Revisa bien cada host y regla. El bloqueo y el contrato de compromiso comenzarán recién cuando pulses Activar HabitToll."
             )
             .font(.callout)
             .foregroundStyle(.secondary)
@@ -66,7 +98,6 @@ struct OnboardingView: View {
 
     private var habitsStep: some View {
         VStack(alignment: .leading, spacing: 16) {
-            // Custom habit form
             VStack(alignment: .leading, spacing: 10) {
                 Text("Agregar hábito personalizado")
                     .font(.headline)
@@ -75,26 +106,16 @@ struct OnboardingView: View {
                     TextField("Ej. Estudiar 1 hora, Correr 5 km...", text: $customHabitTitle)
                         .textFieldStyle(.roundedBorder)
                     Button("Agregar") {
-                        let title = customHabitTitle
-                        let subtitle = customHabitSubtitle
-                        let symbol = selectedSymbol
-                        Task {
-                            let ok = await viewModel.addHabit(
-                                title: title,
-                                subtitle: subtitle,
-                                symbolName: symbol
-                            )
-                            if ok {
-                                customHabitTitle = ""
-                                customHabitSubtitle = ""
-                            }
-                        }
+                        addDraftHabit(
+                            title: customHabitTitle,
+                            subtitle: customHabitSubtitle,
+                            symbolName: selectedSymbol
+                        )
+                        customHabitTitle = ""
+                        customHabitSubtitle = ""
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(
-                        !viewModel.canMutate
-                            || customHabitTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    )
+                    .disabled(customHabitTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
 
                 TextField("Descripción opcional (ej. Sin celular ni distracciones)", text: $customHabitSubtitle)
@@ -125,7 +146,6 @@ struct OnboardingView: View {
                     .fill(Color(nsColor: .controlBackgroundColor))
             )
 
-            // Quick suggestions
             VStack(alignment: .leading, spacing: 8) {
                 Text("Sugerencias rápidas (opcionales)")
                     .font(.subheadline.weight(.semibold))
@@ -133,17 +153,15 @@ struct OnboardingView: View {
 
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 165), spacing: 8)], spacing: 8) {
                     ForEach(TollCatalog.habitSuggestions) { suggestion in
-                        let alreadyAdded = viewModel.habits.contains {
+                        let alreadyAdded = draftHabits.contains {
                             $0.title.caseInsensitiveCompare(suggestion.title) == .orderedSame
                         }
                         Button {
-                            Task {
-                                _ = await viewModel.addHabit(
-                                    title: suggestion.title,
-                                    subtitle: suggestion.subtitle,
-                                    symbolName: suggestion.symbolName
-                                )
-                            }
+                            addDraftHabit(
+                                title: suggestion.title,
+                                subtitle: suggestion.subtitle,
+                                symbolName: suggestion.symbolName
+                            )
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: suggestion.symbolName)
@@ -164,24 +182,23 @@ struct OnboardingView: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .disabled(!viewModel.canMutate || alreadyAdded)
+                        .disabled(alreadyAdded)
                         .opacity(alreadyAdded ? 0.55 : 1.0)
                     }
                 }
             }
 
-            // Added habits list
             VStack(alignment: .leading, spacing: 8) {
-                Text("Tus hábitos (\(viewModel.habits.count))")
+                Text("Tus hábitos (\(draftHabits.count))")
                     .font(.headline)
 
-                if viewModel.habits.isEmpty {
+                if draftHabits.isEmpty {
                     Text("Agrega al menos un hábito para continuar.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 8)
                 } else {
-                    ForEach(viewModel.habits) { habit in
+                    ForEach(draftHabits) { habit in
                         HStack(spacing: 10) {
                             Image(systemName: habit.symbolName)
                                 .foregroundStyle(Color.accentColor)
@@ -197,13 +214,12 @@ struct OnboardingView: View {
                             }
                             Spacer()
                             Button {
-                                viewModel.triggerRemoveHabit(id: habit.id)
+                                removeDraftHabit(id: habit.id)
                             } label: {
                                 Image(systemName: "trash")
                                     .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
-                            .disabled(!viewModel.canMutate || !viewModel.canDeleteHabit(habit.id))
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
@@ -220,23 +236,22 @@ struct OnboardingView: View {
     private var rewardsStep: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Recompensas configuradas (\(viewModel.rewards.count))")
+                Text("Recompensas en borrador (\(draftRewards.count))")
                     .font(.headline)
                 Spacer()
                 Button {
-                    showingRewardSheet = true
+                    showingNewRewardSheet = true
                 } label: {
                     Label("Agregar recompensa", systemImage: "plus")
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!viewModel.canMutate)
             }
 
-            if viewModel.rewards.isEmpty {
+            if draftRewards.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Todavía no has configurado ningún sitio bloqueado.")
                         .font(.body.weight(.medium))
-                    Text("Puedes agregar una o varias recompensas simultáneas, cada una con sus propios hábitos, duración de desbloqueo y período de compromiso.")
+                    Text("Puedes agregar, editar o eliminar recompensas libremente aquí. Ningún compromiso quedará bloqueado hasta que pulses Activar HabitToll.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -247,7 +262,7 @@ struct OnboardingView: View {
                         .fill(Color(nsColor: .controlBackgroundColor))
                 )
             } else {
-                ForEach(viewModel.rewards) { reward in
+                ForEach(draftRewards) { reward in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text(reward.title)
@@ -258,9 +273,17 @@ struct OnboardingView: View {
                                 .padding(.vertical, 2)
                                 .background(Capsule().fill(Color.secondary.opacity(0.15)))
                             Spacer()
-                            Label("Bloqueado", systemImage: "lock.fill")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.red)
+                            Button("Editar") {
+                                editingDraftReward = reward
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+
+                            Button("Eliminar", role: .destructive) {
+                                draftRewards.removeAll { $0.id == reward.id }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
                         }
 
                         Text("\(RewardPresentation.conditionSummary(for: reward.condition)) · \(RewardPresentation.grantSummary(for: reward.grant))")
@@ -302,15 +325,54 @@ struct OnboardingView: View {
                     step = 2
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(viewModel.habits.isEmpty || !viewModel.canMutate)
+                .disabled(draftHabits.isEmpty)
             } else {
                 Button("Activar HabitToll") {
+                    localValidationError = nil
+                    let habitsToCommit = draftHabits
+                    let rewardsToCommit = draftRewards
                     Task {
-                        _ = await viewModel.completeOnboarding()
+                        _ = await viewModel.activateOnboarding(
+                            habits: habitsToCommit,
+                            rewards: rewardsToCommit
+                        )
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(viewModel.rewards.isEmpty || !viewModel.canMutate)
+                .disabled(draftHabits.isEmpty || draftRewards.isEmpty || !viewModel.canMutate)
+            }
+        }
+    }
+
+    private func addDraftHabit(title: String, subtitle: String, symbolName: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        localValidationError = nil
+        draftHabits.append(
+            HabitItem(
+                title: trimmed,
+                subtitle: subtitle.trimmingCharacters(in: .whitespacesAndNewlines),
+                symbolName: symbolName
+            )
+        )
+    }
+
+    private func removeDraftHabit(id: UUID) {
+        draftHabits.removeAll { $0.id == id }
+        // Remove any draft reward that only referenced the removed habit or prune its reference cleanly
+        draftRewards = draftRewards.compactMap { reward in
+            var copy = reward
+            switch reward.condition {
+            case .daily(var ids):
+                ids.remove(id)
+                guard !ids.isEmpty else { return nil }
+                copy.condition = .daily(requiredHabitIDs: ids)
+                return copy
+            case .periodic(let period, let targets):
+                let remaining = targets.filter { $0.habitID != id }
+                guard !remaining.isEmpty else { return nil }
+                copy.condition = .periodic(period: period, targets: remaining)
+                return copy
             }
         }
     }

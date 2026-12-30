@@ -251,6 +251,113 @@ final class TollViewModelTests: XCTestCase {
         XCTAssertEqual(TimeRemainingFormatter.format(0), "00:00")
     }
 
+    func testRollbackFailedCausedByHelperOutagePreservesCriticalRollbackWarning() {
+        let rollbackHelperOutage = TollError.rollbackFailed(
+            enforcementError: HelperTransportError.socketFailed(operation: "connect", code: ENOENT),
+            persistError: nil,
+            revertEnforcementError: HelperTransportError.socketFailed(operation: "connect", code: ENOENT)
+        )
+
+        XCTAssertTrue(AppErrorPresenter.isHelperUnavailable(rollbackHelperOutage))
+        let msg = AppErrorPresenter.message(for: rollbackHelperOutage)
+        XCTAssertTrue(msg.contains("Error crítico"), "Must preserve critical rollback warning, got: \(msg)")
+        XCTAssertTrue(msg.contains("reversión"), "Must warn that rollback could not be confirmed, got: \(msg)")
+        XCTAssertTrue(msg.contains("install-helper.sh"), "Must still include helper recovery hint, got: \(msg)")
+        XCTAssertFalse(msg.contains("restore-hosts.sh"), "Must never recommend restore-hosts.sh on rollbackFailed")
+
+        // Also when helper died specifically during the revert call
+        let revertOutage = TollError.rollbackFailed(
+            enforcementError: HelperTransportError.truncatedFrame,
+            persistError: nil,
+            revertEnforcementError: HelperTransportError.socketFailed(operation: "connect", code: ECONNREFUSED)
+        )
+        XCTAssertTrue(AppErrorPresenter.isHelperUnavailable(revertOutage))
+        let revertMsg = AppErrorPresenter.message(for: revertOutage)
+        XCTAssertTrue(revertMsg.contains("Error crítico"))
+        XCTAssertTrue(revertMsg.contains("install-helper.sh"))
+        XCTAssertFalse(revertMsg.contains("restore-hosts.sh"))
+    }
+
+    func testActivateOnboardingCommitsDraftAtomicallyWithoutIntermediateUnblock() async {
+        await viewModel.reconcile()
+        blocker.reset()
+
+        let study = HabitItem(title: "Estudiar 1 hora", symbolName: "book.fill")
+        let reward = Reward(
+            title: "YouTube",
+            host: "youtube.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .restOfDay,
+            commitment: Commitment(
+                startedAt: clock.now(),
+                endsAt: clock.now().addingTimeInterval(30 * 24 * 3600)
+            )
+        )
+
+        let activated = await viewModel.activateOnboarding(habits: [study], rewards: [reward])
+        XCTAssertTrue(activated)
+        XCTAssertFalse(viewModel.shouldShowOnboarding)
+        XCTAssertEqual(viewModel.blockedHosts, ["youtube.com"])
+        // Only one enforcement call: blocking youtube.com directly, no intermediate .unblock ([])
+        XCTAssertEqual(blocker.appliedHostSets, [["youtube.com"]])
+    }
+
+    func testTickSkipsWhileMutationIsInFlightPreventingStaleOverwrite() async {
+        let gatedService = GatedTollService(clock: clock, calendar: calendar)
+        let gatedVM = TollViewModel(service: gatedService, clock: clock, calendar: calendar)
+        await gatedVM.reconcile()
+        XCTAssertEqual(gatedVM.enforcementState, .confirmed)
+
+        // Start a slow mutation that suspends inside the service while isBusy == true
+        await gatedService.armSuspendNextMutation()
+        let mutationTask = Task {
+            await gatedVM.addHabit(title: "Meditar", subtitle: "", symbolName: "brain.head.profile")
+        }
+        await gatedService.waitUntilSuspended()
+        XCTAssertTrue(gatedVM.isBusy)
+
+        // Advance day and fire tick() while mutation is in flight -> must NOT race or call reconcile
+        clock.advance(by: 24 * 3600)
+        await gatedVM.tick()
+        let calls = await gatedService.reconcileCalls
+        XCTAssertEqual(calls, 1)
+
+        await gatedService.resumeSuspendedMutation()
+        let ok = await mutationTask.value
+        XCTAssertTrue(ok)
+        XCTAssertEqual(gatedVM.habits.count, 1)
+    }
+
+    func testPeriodicTargetDaysDefaultsPopulateFourWeeklyAndFifteenMonthly() {
+        let h1 = UUID()
+        let h2 = UUID()
+
+        let weekly = RewardFormDefaults.resolvedTargetDays(
+            existing: [:],
+            selectedHabitIDs: [h1, h2],
+            period: .weekly
+        )
+        XCTAssertEqual(weekly[h1], 4)
+        XCTAssertEqual(weekly[h2], 4)
+
+        let monthly = RewardFormDefaults.resolvedTargetDays(
+            existing: [h1: 6],
+            selectedHabitIDs: [h1, h2],
+            period: .monthly
+        )
+        XCTAssertEqual(monthly[h1], 6)
+        XCTAssertEqual(monthly[h2], 15)
+
+        // Switching monthly -> weekly clamps 15 down to 7
+        let clampedWeekly = RewardFormDefaults.resolvedTargetDays(
+            existing: [h1: 20, h2: 15],
+            selectedHabitIDs: [h1, h2],
+            period: .weekly
+        )
+        XCTAssertEqual(clampedWeekly[h1], 7)
+        XCTAssertEqual(clampedWeekly[h2], 7)
+    }
+
     private func makeDate(year: Int, month: Int, day: Int, hour: Int, minute: Int) -> Date {
         DateComponents(
             calendar: calendar,
@@ -331,4 +438,81 @@ private final class FakeV2AppHostBlocker: HostBlocking, @unchecked Sendable {
         _calledOnMainThread.removeAll()
         lock.unlock()
     }
+}
+
+private actor GatedTollService: TollServiceProtocol {
+    private let clock: Clock
+    private let calendar: Calendar
+    private var habits: [HabitItem] = []
+    private(set) var reconcileCalls = 0
+    private var suspendContinuation: CheckedContinuation<Void, Never>?
+    private var waiterContinuation: CheckedContinuation<Void, Never>?
+    private var isSuspended = false
+    private var suspendNextMutation = false
+
+    init(clock: Clock, calendar: Calendar) {
+        self.clock = clock
+        self.calendar = calendar
+    }
+
+    func armSuspendNextMutation() {
+        suspendNextMutation = true
+    }
+
+    func waitUntilSuspended() async {
+        if isSuspended { return }
+        await withCheckedContinuation { cont in
+            waiterContinuation = cont
+        }
+    }
+
+    func resumeSuspendedMutation() {
+        let cont = suspendContinuation
+        suspendContinuation = nil
+        isSuspended = false
+        cont?.resume()
+    }
+
+    private func makeSnapshot() -> TollSnapshot {
+        TollSnapshot(
+            hasCompletedOnboarding: true,
+            habits: habits,
+            rewards: [],
+            rewardProgress: [:],
+            completedHabitIDsToday: [],
+            blockedHosts: [],
+            day: CalendarDay(date: clock.now(), calendar: calendar)
+        )
+    }
+
+    func currentSnapshot() async -> TollSnapshot { makeSnapshot() }
+
+    func reconcile() async throws -> TollSnapshot {
+        reconcileCalls += 1
+        return makeSnapshot()
+    }
+
+    func addHabit(_ habit: HabitItem) async throws -> TollSnapshot {
+        if suspendNextMutation {
+            suspendNextMutation = false
+            await withCheckedContinuation { cont in
+                suspendContinuation = cont
+                isSuspended = true
+                let waiter = waiterContinuation
+                waiterContinuation = nil
+                waiter?.resume()
+            }
+        }
+        habits.append(habit)
+        return makeSnapshot()
+    }
+
+    func removeHabit(id: UUID) async throws -> TollSnapshot { makeSnapshot() }
+    func addReward(_ reward: Reward) async throws -> TollSnapshot { makeSnapshot() }
+    func updateReward(_ reward: Reward) async throws -> TollSnapshot { makeSnapshot() }
+    func removeReward(id: UUID) async throws -> TollSnapshot { makeSnapshot() }
+    func renewReward(id: UUID, until newEndsAt: Date) async throws -> TollSnapshot { makeSnapshot() }
+    func completeOnboarding() async throws -> TollSnapshot { makeSnapshot() }
+    func completeOnboarding(habits: [HabitItem], rewards: [Reward]) async throws -> TollSnapshot { makeSnapshot() }
+    func setHabitCompleted(_ habitID: UUID, completed: Bool) async throws -> TollSnapshot { makeSnapshot() }
 }

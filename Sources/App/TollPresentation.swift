@@ -175,9 +175,49 @@ public enum RewardPresentation {
     }
 }
 
+public enum RewardFormDefaults {
+    public static func defaultTargetDays(for period: RecurrencePeriod) -> Int {
+        switch period {
+        case .weekly:
+            return 4
+        case .monthly:
+            return 15
+        }
+    }
+
+    public static func resolvedTargetDays(
+        existing: [UUID: Int],
+        selectedHabitIDs: Set<UUID>,
+        period: RecurrencePeriod
+    ) -> [UUID: Int] {
+        var result = existing
+        let cap = period.maxRequiredDays
+        let fallback = defaultTargetDays(for: period)
+        for (id, value) in result {
+            result[id] = min(max(value, 1), cap)
+        }
+        for id in selectedHabitIDs where result[id] == nil {
+            result[id] = fallback
+        }
+        return result
+    }
+}
+
 public enum AppErrorPresenter {
     public static func isHelperUnavailable(_ error: Error) -> Bool {
-        let root = unwrapUnderlyingError(error)
+        if case let .rollbackFailed(enforcementError, _, revertError) = error as? TollError {
+            if isSocketUnavailable(unwrapUnderlyingError(enforcementError)) {
+                return true
+            }
+            if let revertError, isSocketUnavailable(unwrapUnderlyingError(revertError)) {
+                return true
+            }
+            return false
+        }
+        return isSocketUnavailable(unwrapUnderlyingError(error))
+    }
+
+    private static func isSocketUnavailable(_ root: Error) -> Bool {
         guard case let HelperTransportError.socketFailed(operation, code) = root else {
             return false
         }
@@ -185,6 +225,14 @@ public enum AppErrorPresenter {
     }
 
     public static func message(for error: Error) -> String {
+        // Always surface critical rollback failure BEFORE generic helper-unavailable copy!
+        if case .rollbackFailed = error as? TollError {
+            if isHelperUnavailable(error) {
+                return "Error crítico: falló la actualización del bloqueo y el helper privilegiado dejó de responder, por lo que no se pudo confirmar la reversión en /etc/hosts. Verifica el helper desde la carpeta del repositorio (sudo ./scripts/install-helper.sh) y pulsa Reintentar."
+            }
+            return "Error crítico: falló la actualización del bloqueo y no se pudo confirmar la reversión en /etc/hosts. Pulsa Reintentar para sincronizar con el helper privilegiado."
+        }
+
         if isHelperUnavailable(error) {
             let root = unwrapUnderlyingError(error)
             if case let HelperTransportError.socketFailed(_, code) = root, code == EACCES {

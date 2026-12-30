@@ -39,6 +39,7 @@ public protocol TollServiceProtocol: Sendable {
     func removeReward(id: UUID) async throws -> TollSnapshot
     func renewReward(id: UUID, until newEndsAt: Date) async throws -> TollSnapshot
     func completeOnboarding() async throws -> TollSnapshot
+    func completeOnboarding(habits: [HabitItem], rewards: [Reward]) async throws -> TollSnapshot
     func setHabitCompleted(_ habitID: UUID, completed: Bool) async throws -> TollSnapshot
 }
 
@@ -113,6 +114,12 @@ public final class TollEngineService: TollServiceProtocol, @unchecked Sendable {
     public func completeOnboarding() async throws -> TollSnapshot {
         try await run {
             try self.engine.completeOnboarding()
+        }
+    }
+
+    public func completeOnboarding(habits: [HabitItem], rewards: [Reward]) async throws -> TollSnapshot {
+        try await run {
+            try self.engine.completeOnboarding(habits: habits, rewards: rewards)
         }
     }
 

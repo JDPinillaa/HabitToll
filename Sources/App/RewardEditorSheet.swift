@@ -7,6 +7,17 @@ private enum ConditionMode: String, CaseIterable, Identifiable {
     case monthly = "Mensual"
 
     var id: String { rawValue }
+
+    var recurrencePeriod: RecurrencePeriod? {
+        switch self {
+        case .daily:
+            return nil
+        case .weekly:
+            return .weekly
+        case .monthly:
+            return .monthly
+        }
+    }
 }
 
 private enum GrantMode: String, CaseIterable, Identifiable {
@@ -19,6 +30,9 @@ private enum GrantMode: String, CaseIterable, Identifiable {
 struct RewardEditorSheet: View {
     @ObservedObject var viewModel: TollViewModel
     let existingReward: Reward?
+    let availableHabits: [HabitItem]
+    let existingDraftRewards: [Reward]?
+    let onSaveDraft: ((Reward) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
 
@@ -32,9 +46,19 @@ struct RewardEditorSheet: View {
     @State private var commitmentDays: Int
     @State private var localValidationError: String?
 
-    init(viewModel: TollViewModel, existingReward: Reward?) {
+    init(
+        viewModel: TollViewModel,
+        existingReward: Reward?,
+        draftHabits: [HabitItem]? = nil,
+        existingDraftRewards: [Reward]? = nil,
+        onSaveDraft: ((Reward) -> Void)? = nil
+    ) {
         self.viewModel = viewModel
         self.existingReward = existingReward
+        let habits = draftHabits ?? viewModel.habits
+        self.availableHabits = habits
+        self.existingDraftRewards = existingDraftRewards
+        self.onSaveDraft = onSaveDraft
 
         if let existing = existingReward {
             _title = State(initialValue: existing.title)
@@ -46,9 +70,15 @@ struct RewardEditorSheet: View {
                 _targetDaysByHabit = State(initialValue: [:])
             case .periodic(let period, let targets):
                 _conditionMode = State(initialValue: period == .weekly ? .weekly : .monthly)
-                _selectedHabitIDs = State(initialValue: Set(targets.map(\.habitID)))
+                let ids = Set(targets.map(\.habitID))
+                _selectedHabitIDs = State(initialValue: ids)
+                let existingMap = Dictionary(uniqueKeysWithValues: targets.map { ($0.habitID, $0.requiredDays) })
                 _targetDaysByHabit = State(
-                    initialValue: Dictionary(uniqueKeysWithValues: targets.map { ($0.habitID, $0.requiredDays) })
+                    initialValue: RewardFormDefaults.resolvedTargetDays(
+                        existing: existingMap,
+                        selectedHabitIDs: ids,
+                        period: period
+                    )
                 )
             }
             switch existing.grant {
@@ -59,12 +89,14 @@ struct RewardEditorSheet: View {
                 _grantMode = State(initialValue: .restOfDay)
                 _timedMinutes = State(initialValue: 20)
             }
-            _commitmentDays = State(initialValue: 30)
+            let existingDays = max(1, Int(round(existing.commitment.endsAt.timeIntervalSince(existing.commitment.startedAt) / (24 * 3600))))
+            let matchingOption = TollCatalog.commitmentDurationOptions.first { $0.days == existingDays }?.days ?? 30
+            _commitmentDays = State(initialValue: matchingOption)
         } else {
             _title = State(initialValue: "")
             _host = State(initialValue: "")
             _conditionMode = State(initialValue: .daily)
-            _selectedHabitIDs = State(initialValue: Set(viewModel.habits.map(\.id)))
+            _selectedHabitIDs = State(initialValue: Set(habits.map(\.id)))
             _targetDaysByHabit = State(initialValue: [:])
             _grantMode = State(initialValue: .timed)
             _timedMinutes = State(initialValue: 20)
@@ -73,8 +105,19 @@ struct RewardEditorSheet: View {
         _localValidationError = State(initialValue: nil)
     }
 
+    private var isDraftMode: Bool {
+        onSaveDraft != nil
+    }
+
     private var maxDaysForMode: Int {
-        conditionMode == .weekly ? RecurrencePeriod.weekly.maxRequiredDays : RecurrencePeriod.monthly.maxRequiredDays
+        conditionMode.recurrencePeriod?.maxRequiredDays ?? 7
+    }
+
+    private var submitButtonTitle: String {
+        if isDraftMode {
+            return existingReward == nil ? "Agregar al borrador" : "Guardar borrador"
+        }
+        return existingReward == nil ? "Guardar y bloquear" : "Guardar y activar compromiso"
     }
 
     var body: some View {
@@ -82,7 +125,7 @@ struct RewardEditorSheet: View {
             Text(existingReward == nil ? "Nueva recompensa" : "Editar recompensa")
                 .font(.title3.weight(.bold))
 
-            if let error = localValidationError ?? viewModel.errorMessage {
+            if let error = localValidationError ?? (isDraftMode ? nil : viewModel.errorMessage) {
                 Text(error)
                     .font(.callout)
                     .foregroundStyle(.red)
@@ -107,15 +150,15 @@ struct RewardEditorSheet: View {
                     dismiss()
                 }
                 Spacer()
-                Button(existingReward == nil ? "Guardar y bloquear" : "Guardar cambios") {
+                Button(submitButtonTitle) {
                     submit()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(viewModel.isBusy)
+                .disabled(!isDraftMode && viewModel.isBusy)
             }
         }
         .padding(20)
-        .frame(width: 500, height: 580)
+        .frame(width: 500, height: 590)
     }
 
     private var siteSection: some View {
@@ -156,10 +199,14 @@ struct RewardEditorSheet: View {
             }
             .pickerStyle(.segmented)
             .onChange(of: conditionMode) { newMode in
-                if newMode != .daily {
+                if let period = newMode.recurrencePeriod {
                     grantMode = .restOfDay
+                    targetDaysByHabit = RewardFormDefaults.resolvedTargetDays(
+                        existing: targetDaysByHabit,
+                        selectedHabitIDs: selectedHabitIDs,
+                        period: period
+                    )
                 }
-                clampTargetDays()
             }
 
             Text(
@@ -171,7 +218,7 @@ struct RewardEditorSheet: View {
             .foregroundStyle(.secondary)
 
             VStack(spacing: 6) {
-                ForEach(viewModel.habits) { habit in
+                ForEach(availableHabits) { habit in
                     let isSelected = selectedHabitIDs.contains(habit.id)
                     HStack {
                         Toggle(isOn: Binding(
@@ -179,8 +226,9 @@ struct RewardEditorSheet: View {
                             set: { checked in
                                 if checked {
                                     selectedHabitIDs.insert(habit.id)
-                                    if targetDaysByHabit[habit.id] == nil {
-                                        targetDaysByHabit[habit.id] = conditionMode == .weekly ? 4 : 15
+                                    if let period = conditionMode.recurrencePeriod,
+                                       targetDaysByHabit[habit.id] == nil {
+                                        targetDaysByHabit[habit.id] = RewardFormDefaults.defaultTargetDays(for: period)
                                     }
                                 } else {
                                     selectedHabitIDs.remove(habit.id)
@@ -193,9 +241,10 @@ struct RewardEditorSheet: View {
 
                         Spacer()
 
-                        if isSelected && conditionMode != .daily {
+                        if isSelected, let period = conditionMode.recurrencePeriod {
+                            let defaultDays = RewardFormDefaults.defaultTargetDays(for: period)
                             let binding = Binding<Int>(
-                                get: { min(max(targetDaysByHabit[habit.id] ?? 1, 1), maxDaysForMode) },
+                                get: { min(max(targetDaysByHabit[habit.id] ?? defaultDays, 1), maxDaysForMode) },
                                 set: { targetDaysByHabit[habit.id] = $0 }
                             )
                             Stepper("\(binding.wrappedValue) días", value: binding, in: 1...maxDaysForMode)
@@ -243,7 +292,7 @@ struct RewardEditorSheet: View {
 
     private var commitmentSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Contrato de compromiso")
+            Text(existingReward != nil && !isDraftMode ? "Nuevo contrato de compromiso" : "Contrato de compromiso")
                 .font(.headline)
 
             Picker("Duración total del compromiso", selection: $commitmentDays) {
@@ -256,20 +305,17 @@ struct RewardEditorSheet: View {
                 Image(systemName: "lock.fill")
                     .foregroundStyle(.orange)
                     .font(.caption)
-                Text("Mientras el compromiso esté activo, no podrás eliminar ni debilitar esta recompensa ni borrar sus hábitos vinculados.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(
+                    isDraftMode
+                        ? "Este compromiso comenzará recién cuando pulses Activar HabitToll. Mientras esté activo no podrás borrar ni debilitar la recompensa."
+                        : "Al guardar, se activará un nuevo compromiso por la duración elegida. Mientras esté activo no podrás eliminar ni debilitar esta recompensa."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
             .padding(10)
             .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.1)))
-        }
-    }
-
-    private func clampTargetDays() {
-        let cap = maxDaysForMode
-        for (id, value) in targetDaysByHabit {
-            targetDaysByHabit[id] = min(max(value, 1), cap)
         }
     }
 
@@ -286,10 +332,15 @@ struct RewardEditorSheet: View {
             condition = .daily(requiredHabitIDs: selectedHabitIDs)
         case .weekly, .monthly:
             let period: RecurrencePeriod = conditionMode == .weekly ? .weekly : .monthly
-            let targets = viewModel.habits
+            let resolvedMap = RewardFormDefaults.resolvedTargetDays(
+                existing: targetDaysByHabit,
+                selectedHabitIDs: selectedHabitIDs,
+                period: period
+            )
+            let targets = availableHabits
                 .filter { selectedHabitIDs.contains($0.id) }
                 .map { habit in
-                    let days = min(max(targetDaysByHabit[habit.id] ?? 1, 1), period.maxRequiredDays)
+                    let days = resolvedMap[habit.id] ?? RewardFormDefaults.defaultTargetDays(for: period)
                     return HabitTarget(habitID: habit.id, requiredDays: days)
                 }
             condition = .periodic(period: period, targets: targets)
@@ -298,6 +349,34 @@ struct RewardEditorSheet: View {
         let grant: UnlockGrant = grantMode == .timed
             ? .timed(duration: TimeInterval(timedMinutes) * 60)
             : .restOfDay
+
+        if let onSaveDraft {
+            let now = viewModel.currentDate
+            let draft = Reward(
+                id: existingReward?.id ?? UUID(),
+                title: title,
+                host: host,
+                condition: condition,
+                grant: grant,
+                commitment: Commitment(
+                    startedAt: now,
+                    endsAt: now.addingTimeInterval(TimeInterval(commitmentDays) * 24 * 3600)
+                )
+            )
+            do {
+                let validated = try TollEngine.validateDraftReward(
+                    draft,
+                    against: availableHabits,
+                    existingRewards: existingDraftRewards ?? [],
+                    at: now
+                )
+                onSaveDraft(validated)
+                dismiss()
+            } catch {
+                localValidationError = AppErrorPresenter.message(for: error)
+            }
+            return
+        }
 
         Task {
             let ok: Bool

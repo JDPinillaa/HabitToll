@@ -259,6 +259,13 @@ public final class TollViewModel: ObservableObject {
         }
     }
 
+    @discardableResult
+    public func activateOnboarding(habits: [HabitItem], rewards: [Reward]) async -> Bool {
+        await runMutation {
+            try await self.service.completeOnboarding(habits: habits, rewards: rewards)
+        }
+    }
+
     public func toggleHabit(_ habitID: UUID) async {
         guard canMutate else { return }
         let nextCompleted = !completedHabitIDsToday.contains(habitID)
@@ -268,7 +275,7 @@ public final class TollViewModel: ObservableObject {
     }
 
     public func tick() async {
-        guard enforcementState == .confirmed else { return }
+        guard enforcementState == .confirmed, !isBusy else { return }
         let now = clock.now()
         let currentDay = CalendarDay(date: now, calendar: calendar)
 
