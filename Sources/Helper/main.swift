@@ -103,7 +103,7 @@ private struct HelperCLIOptions {
       --allowed-uid <uid>             Required. Local user UID authorized to connect.
       --allowed-gid <gid>             Optional. Group owner for socket (sets mode 0660).
       --socket-path <path>            Unix socket path (default: /var/run/habittoll-helper.sock).
-      --state-file <path>             Optional persisted SessionState JSON for background auto-relock.
+      --state-file <path>             Optional persisted TollState/SessionState JSON for background auto-relock.
       --reconcile-interval <seconds>  Background reconcile interval in seconds (default: 15).
       --unlock-duration <seconds>     Max valid unlock duration in seconds (default: 1200).
     """
@@ -149,7 +149,6 @@ struct HabitTollHelperMain {
         intSource.resume()
 
         do {
-            let allowedDomains = try DomainExpander().expand(.instagram)
             let hostsStore = FileSystemHostsStore(
                 hostsFileURL: hostsFileURL,
                 backupDirectoryURL: backupDirectoryURL,
@@ -159,26 +158,37 @@ struct HabitTollHelperMain {
                 hostsStore: hostsStore,
                 dnsFlusher: SystemDNSFlusher()
             )
-            let policyExecutor = try AllowedDomainsExecutor(
-                allowedDomains: allowedDomains,
-                wrapped: localExecutor
-            )
 
-            let reconciler: DaemonReconciler?
+            let policyExecutor: HelperOperationExecuting
+            let tollReconciler: TollDaemonReconciler?
+
             if let stateFilePath = options.stateFilePath {
-                let blocker = try HostsBlocker(domains: allowedDomains, executor: policyExecutor)
-                reconciler = DaemonReconciler(
-                    stateStore: FileStateStore(fileURL: URL(fileURLWithPath: stateFilePath)),
-                    blocker: blocker,
-                    configuration: HabitTollConfiguration(unlockDuration: options.unlockDurationSeconds)
+                let stateStore = FileStateStore(fileURL: URL(fileURLWithPath: stateFilePath))
+                let v1Config = HabitTollConfiguration(unlockDuration: options.unlockDurationSeconds)
+                policyExecutor = StateBackedDomainPolicyExecutor(
+                    stateStore: stateStore,
+                    wrapped: localExecutor,
+                    v1Configuration: v1Config,
+                    fallbackAllowedHosts: ["instagram.com"]
+                )
+                let reconcilerBlocker = DynamicHostsBlocker(executor: localExecutor)
+                tollReconciler = TollDaemonReconciler(
+                    stateStore: stateStore,
+                    hostBlocker: reconcilerBlocker,
+                    v1Configuration: v1Config
                 )
             } else {
-                reconciler = nil
+                let fallbackDomains = try DomainExpander().expand(.instagram)
+                policyExecutor = try AllowedDomainsExecutor(
+                    allowedDomains: fallbackDomains,
+                    wrapped: localExecutor
+                )
+                tollReconciler = nil
             }
 
             let coordinator = HelperCoordinator(
                 executor: policyExecutor,
-                reconciler: reconciler
+                tollReconciler: tollReconciler
             )
 
             let socketMode: mode_t = options.allowedGID != nil ? 0o660 : 0o600
@@ -194,7 +204,7 @@ struct HabitTollHelperMain {
 
             var timer: DispatchSourceTimer?
             var reconcileQueue: DispatchQueue?
-            if reconciler != nil {
+            if tollReconciler != nil {
                 let queue = DispatchQueue(label: "com.habittoll.helper.reconcile")
                 reconcileQueue = queue
 
@@ -205,7 +215,7 @@ struct HabitTollHelperMain {
                 )
                 dispatchTimer.setEventHandler {
                     do {
-                        _ = try coordinator.reconcileOnce()
+                        _ = try coordinator.reconcileTollOnce()
                     } catch {
                         fputs("Reconcile failed: \(error)\n", stderr)
                     }

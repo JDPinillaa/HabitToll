@@ -5,7 +5,11 @@ public struct DomainValidator: Sendable {
     private static let maxLabelLength = 63
     private static let reservedTLDs: Set<String> = ["local", "localhost"]
 
-    public init() {}
+    private let systemPolicy: SystemDomainPolicy
+
+    public init(systemPolicy: SystemDomainPolicy = SystemDomainPolicy()) {
+        self.systemPolicy = systemPolicy
+    }
 
     public func validate(_ rawDomain: String) throws -> String {
         guard !rawDomain.isEmpty, rawDomain.count <= Self.maxDomainLength else {
@@ -52,6 +56,10 @@ public struct DomainValidator: Sendable {
         let tldString = String(tld)
         if Self.reservedTLDs.contains(tldString) || tld.allSatisfy(\.isNumber) {
             throw BlockerError.invalidDomain(rawDomain)
+        }
+
+        if systemPolicy.isProtected(normalized) {
+            throw BlockerError.protectedSystemDomain(rawDomain)
         }
 
         return normalized

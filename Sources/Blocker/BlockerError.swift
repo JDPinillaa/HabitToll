@@ -1,5 +1,6 @@
 public enum BlockerError: Error {
     case invalidDomain(String)
+    case protectedSystemDomain(String)
     case emptyDomainList
     case malformedBlockMarkers
     case backupFailed(underlying: Error)

@@ -295,7 +295,7 @@ public final class UnixSocketHelperServer: @unchecked Sendable {
 
     private func mapBlockerError(_ error: BlockerError) -> HelperResponse {
         switch error {
-        case .invalidDomain, .emptyDomainList:
+        case .invalidDomain, .protectedSystemDomain, .emptyDomainList:
             return .error(code: .invalidDomain, message: "Invalid domain in request")
         case .malformedBlockMarkers:
             return .error(code: .malformedHosts, message: "Malformed HabitToll markers in hosts file")
