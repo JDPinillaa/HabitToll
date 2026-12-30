@@ -241,6 +241,40 @@ public final class HabitTollEngine {
     }
 
     private func validUnlockWindow(in sessionState: SessionState, at now: Date) -> UnlockWindow? {
+        Self.validUnlockWindow(
+            in: sessionState,
+            at: now,
+            calendar: calendar,
+            configuration: configuration
+        )
+    }
+
+    public static func evaluateStatus(
+        for sessionState: SessionState,
+        at now: Date,
+        calendar: Calendar,
+        configuration: HabitTollConfiguration = .default
+    ) -> AccessStatus {
+        guard let window = validUnlockWindow(
+            in: sessionState,
+            at: now,
+            calendar: calendar,
+            configuration: configuration
+        ) else {
+            return .blocked
+        }
+        return .unlocked(
+            endTime: window.endTime,
+            remaining: window.endTime.timeIntervalSince(now)
+        )
+    }
+
+    private static func validUnlockWindow(
+        in sessionState: SessionState,
+        at now: Date,
+        calendar: Calendar,
+        configuration: HabitTollConfiguration
+    ) -> UnlockWindow? {
         guard let window = sessionState.activeUnlock else {
             return nil
         }

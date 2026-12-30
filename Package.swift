@@ -15,6 +15,14 @@ let package = Package(
         .library(
             name: "Blocker",
             targets: ["Blocker"]
+        ),
+        .library(
+            name: "HelperCore",
+            targets: ["HelperCore"]
+        ),
+        .executable(
+            name: "HabitTollHelper",
+            targets: ["HabitTollHelper"]
         )
     ],
     targets: [
@@ -27,6 +35,16 @@ let package = Package(
             dependencies: ["Core"],
             path: "Sources/Blocker"
         ),
+        .target(
+            name: "HelperCore",
+            dependencies: ["Core", "Blocker"],
+            path: "Sources/HelperCore"
+        ),
+        .executableTarget(
+            name: "HabitTollHelper",
+            dependencies: ["Core", "Blocker", "HelperCore"],
+            path: "Sources/Helper"
+        ),
         .testTarget(
             name: "CoreTests",
             dependencies: ["Core"],
@@ -36,6 +54,11 @@ let package = Package(
             name: "BlockerTests",
             dependencies: ["Blocker", "Core"],
             path: "Tests/BlockerTests"
+        ),
+        .testTarget(
+            name: "HelperTests",
+            dependencies: ["HelperCore", "Blocker", "Core"],
+            path: "Tests/HelperTests"
         )
     ]
 )
