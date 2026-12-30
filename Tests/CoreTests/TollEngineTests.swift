@@ -777,6 +777,197 @@ final class TollEngineTests: XCTestCase {
             }
         }
     }
+
+    func testFreshReconcileWithEmptyFallbackDoesNotIssueBlindUnblock() throws {
+        let engine = makeEngine()
+        let blocked = try engine.reconcile()
+        XCTAssertEqual(blocked, [])
+        XCTAssertEqual(blocker.appliedHostSets, [])
+    }
+
+    func testMigratesLegacyV1BlockedSessionStateFailClosed() throws {
+        let now = clock.now()
+        let v1State = SessionState(
+            day: CalendarDay(date: now, calendar: calendar),
+            completedHabits: [.coldShower],
+            unlockUsedForDay: false,
+            activeUnlock: nil
+        )
+        store.data = try SessionStateCodec().encode(v1State)
+
+        let engine = makeEngine()
+        let blocked = try engine.reconcile()
+
+        XCTAssertEqual(blocked, ["instagram.com"])
+        XCTAssertEqual(blocker.appliedHostSets, [["instagram.com"]])
+        XCTAssertTrue(engine.state.hasCompletedOnboarding)
+        XCTAssertEqual(engine.state.habits.count, 3)
+        XCTAssertEqual(engine.state.rewards.map(\.host), ["instagram.com"])
+
+        // Persisted state is now valid v2 TollState
+        let decoded = try TollStateCodec().decode(try XCTUnwrap(store.data))
+        XCTAssertEqual(decoded.rewards.map(\.host), ["instagram.com"])
+    }
+
+    func testMigratesLegacyV1ActiveUnlockPreservingRemainingWindow() throws {
+        let now = clock.now()
+        let endTime = now.addingTimeInterval(15 * 60)
+        let v1State = SessionState(
+            day: CalendarDay(date: now, calendar: calendar),
+            completedHabits: Set(Habit.allCases),
+            unlockUsedForDay: true,
+            activeUnlock: UnlockWindow(startedAt: now.addingTimeInterval(-5 * 60), endTime: endTime)
+        )
+        store.data = try SessionStateCodec().encode(v1State)
+
+        let engine = makeEngine()
+        let blocked = try engine.reconcile()
+
+        XCTAssertEqual(blocked, [])
+        XCTAssertEqual(engine.state.activeUnlocks.count, 1)
+        let progress = try XCTUnwrap(engine.allRewardProgress().first)
+        if case let .unlocked(actualEnd, _) = progress.status {
+            XCTAssertEqual(actualEnd.timeIntervalSince1970, endTime.timeIntervalSince1970, accuracy: 1.0)
+        } else {
+            XCTFail("Expected unlocked status after v1 migration, got \(progress.status)")
+        }
+    }
+
+    func testCompleteOnboardingAtomicallyValidatesAndEnforcesAllRewardsOnce() throws {
+        let engine = makeEngine()
+        try engine.reconcile()
+
+        let study = HabitItem(title: "Estudiar 1 hora")
+        let reward = Reward(
+            title: "YouTube",
+            host: "youtube.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .restOfDay,
+            commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
+        )
+
+        // Protected domain in batch must fail without persisting or touching blocker
+        let badReward = Reward(
+            title: "Apple",
+            host: "apple.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .restOfDay,
+            commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
+        )
+        XCTAssertThrowsError(try engine.completeOnboarding(habits: [study], rewards: [reward, badReward])) { error in
+            guard case TollError.protectedSystemDomain = error else {
+                XCTFail("Expected protectedSystemDomain, got \(error)")
+                return
+            }
+        }
+        XCTAssertFalse(engine.state.hasCompletedOnboarding)
+        XCTAssertNil(store.data)
+        XCTAssertEqual(blocker.appliedHostSets, [])
+
+        // Valid batch commits once and enforces immediately
+        try engine.completeOnboarding(habits: [study], rewards: [reward])
+        XCTAssertTrue(engine.state.hasCompletedOnboarding)
+        XCTAssertEqual(engine.state.habits.count, 1)
+        XCTAssertEqual(engine.state.rewards.map(\.host), ["youtube.com"])
+        XCTAssertEqual(blocker.appliedHostSets, [["youtube.com"]])
+    }
+
+    func testUpdateRewardAfterExpiryClearsUsedUnlockPeriodsForNewCommitment() throws {
+        let engine = makeEngine()
+        let study = HabitItem(title: "Estudiar")
+        try engine.addHabit(study)
+
+        let shortCommitEnd = clock.now().addingTimeInterval(60 * 60)
+        let reward = Reward(
+            title: "Instagram",
+            host: "instagram.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: clock.now(), endsAt: shortCommitEnd)
+        )
+        try engine.addReward(reward)
+        // Use unlock today
+        _ = try engine.setHabitCompleted(study.id, completed: true)
+
+        // Advance past unlock AND commitment expiry (still same day!)
+        clock.set(shortCommitEnd.addingTimeInterval(60))
+        var updated = reward
+        updated.grant = .timed(duration: 30 * 60)
+        updated.commitment = Commitment(
+            startedAt: clock.now(),
+            endsAt: clock.now().addingTimeInterval(30 * 24 * 3600)
+        )
+        try engine.updateReward(updated)
+
+        XCTAssertTrue(engine.state.usedUnlockPeriodsByReward[reward.id, default: []].isEmpty)
+    }
+
+    func testCompleteOnboardingRejectsOverwritingExistingActiveCommitment() throws {
+        let engine = makeEngine()
+        let study = HabitItem(title: "Estudiar")
+        try engine.addHabit(study)
+        let ig = Reward(
+            title: "Instagram",
+            host: "instagram.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
+        )
+        try engine.addReward(ig)
+        let stateBefore = engine.state
+        let dataBefore = store.data
+        blocker.reset()
+
+        let otherHabit = HabitItem(title: "Leer")
+        let otherReward = Reward(
+            title: "YouTube",
+            host: "youtube.com",
+            condition: .daily(requiredHabitIDs: [otherHabit.id]),
+            grant: .restOfDay,
+            commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(7 * 24 * 3600))
+        )
+
+        XCTAssertThrowsError(try engine.completeOnboarding(habits: [otherHabit], rewards: [otherReward])) { error in
+            guard case TollError.commitmentActive(let rewardID) = error else {
+                XCTFail("Expected commitmentActive, got \(error)")
+                return
+            }
+            XCTAssertEqual(rewardID, ig.id)
+        }
+        XCTAssertEqual(engine.state, stateBefore)
+        XCTAssertEqual(store.data, dataBefore)
+        XCTAssertEqual(blocker.appliedHostSets, [])
+    }
+
+    func testV1MigrationRejectsTamperedUnlockAndPreservesDiskOnEnforcementFailure() throws {
+        let now = clock.now()
+        // Tampered v1 state: unlockUsedForDay == false with non-nil activeUnlock
+        let tamperedV1 = SessionState(
+            day: CalendarDay(date: now, calendar: calendar),
+            completedHabits: Set(Habit.allCases),
+            unlockUsedForDay: false,
+            activeUnlock: UnlockWindow(startedAt: now, endTime: now.addingTimeInterval(15 * 60))
+        )
+        let originalV1Bytes = try SessionStateCodec().encode(tamperedV1)
+        store.data = originalV1Bytes
+
+        // Probe 1: enforcement failure leaves original v1 JSON untouched on disk
+        blocker.failNextCallWith = V2TestError.helperDown
+        let failingEngine = makeEngine()
+        XCTAssertThrowsError(try failingEngine.reconcile()) { error in
+            guard case TollError.enforcementFailed = error else {
+                XCTFail("Expected enforcementFailed, got \(error)")
+                return
+            }
+        }
+        XCTAssertEqual(store.data, originalV1Bytes)
+
+        // Probe 2: once helper succeeds, tampered v1 migrates fail-closed as blocked
+        let engine = makeEngine()
+        let blocked = try engine.reconcile()
+        XCTAssertEqual(blocked, ["instagram.com"])
+        XCTAssertTrue(engine.state.activeUnlocks.isEmpty)
+    }
 }
 
 private enum V2TestError: Error {

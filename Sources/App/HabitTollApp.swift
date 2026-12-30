@@ -4,18 +4,13 @@ import SwiftUI
 
 @MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate {
-    let viewModel: HabitTollViewModel
+    let viewModel: TollViewModel
     private var tickTimer: Timer?
     private var wakeObserver: NSObjectProtocol?
 
     override init() {
-        let service: HabitTollEngineService
-        do {
-            service = try AppEnvironment.makeLiveService()
-        } catch {
-            fatalError("Failed to initialize HabitTollEngineService: \(error)")
-        }
-        self.viewModel = HabitTollViewModel(service: service)
+        let service = AppEnvironment.makeLiveService()
+        self.viewModel = TollViewModel(service: service)
         super.init()
     }
 
@@ -36,7 +31,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
         tickTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                await self?.viewModel.tick()
+                guard let self, !self.viewModel.isBusy else { return }
+                await self.viewModel.tick()
             }
         }
 
@@ -69,6 +65,6 @@ struct HabitTollApp: App {
         WindowGroup("HabitToll") {
             ContentView(viewModel: appDelegate.viewModel)
         }
-        .windowResizability(.contentSize)
+        .windowResizability(.contentMinSize)
     }
 }

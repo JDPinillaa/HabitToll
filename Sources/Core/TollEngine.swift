@@ -20,6 +20,7 @@ public final class TollEngine {
     private enum StateLoadResult {
         case notFound
         case loaded(TollState)
+        case migratedFromV1(TollState)
         case failed(Error)
     }
 
@@ -71,7 +72,11 @@ public final class TollEngine {
         case .notFound:
             let fresh = TollState()
             let hosts = fallbackBlockedHosts
-            try enforce(hosts)
+            if !hosts.isEmpty {
+                try enforce(hosts)
+            } else {
+                lastAppliedHosts = nil
+            }
             state = fresh
             hasReconciled = true
             return hosts
@@ -85,6 +90,14 @@ public final class TollEngine {
                 try enforce(hostsToEnforce)
             }
             throw TollError.corruptedOrUnreadableState(underlying: loadError)
+
+        case .migratedFromV1(let migrated):
+            let hosts = Self.evaluateBlockedHosts(in: migrated, at: now, calendar: calendar)
+            try enforce(hosts)
+            state = migrated
+            hasReconciled = true
+            try persistState(migrated)
+            return hosts
 
         case .loaded(var resolved):
             var stateChanged = false
@@ -177,6 +190,7 @@ public final class TollEngine {
         var candidate = state
         candidate.rewards[index] = normalized
         candidate.activeUnlocks.removeValue(forKey: reward.id)
+        candidate.usedUnlockPeriodsByReward.removeValue(forKey: reward.id)
         try commitAndEnforce(candidate, at: now)
     }
 
@@ -230,6 +244,97 @@ public final class TollEngine {
         var candidate = state
         candidate.hasCompletedOnboarding = true
         try commitAndEnforce(candidate, at: clock.now())
+    }
+
+    public func completeOnboarding(habits: [HabitItem], rewards: [Reward]) throws {
+        try ensureReconciled()
+        let now = clock.now()
+        if let activeReward = state.rewards.first(where: { $0.commitment.isActive(at: now) }) {
+            throw TollError.commitmentActive(rewardID: activeReward.id)
+        }
+        guard !habits.isEmpty, !rewards.isEmpty else {
+            throw TollError.onboardingIncomplete
+        }
+
+        var normalizedHabits: [HabitItem] = []
+        normalizedHabits.reserveCapacity(habits.count)
+        for habit in habits {
+            let trimmedTitle = habit.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedTitle.isEmpty else {
+                throw TollError.invalidHabitTitle
+            }
+            var normalized = habit
+            normalized.title = trimmedTitle
+            normalized.subtitle = habit.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            normalizedHabits.append(normalized)
+        }
+
+        var normalizedRewards: [Reward] = []
+        normalizedRewards.reserveCapacity(rewards.count)
+        for reward in rewards {
+            let validated = try Self.validateDraftReward(
+                reward,
+                against: normalizedHabits,
+                existingRewards: normalizedRewards,
+                at: now
+            )
+            normalizedRewards.append(validated)
+        }
+
+        let candidate = TollState(
+            hasCompletedOnboarding: true,
+            habits: normalizedHabits,
+            rewards: normalizedRewards
+        )
+        try commitAndEnforce(candidate, at: now)
+    }
+
+    public static func validateDraftReward(
+        _ reward: Reward,
+        against habits: [HabitItem],
+        existingRewards: [Reward],
+        at now: Date
+    ) throws -> Reward {
+        let trimmedTitle = reward.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty else {
+            throw TollError.invalidRewardTitle
+        }
+
+        let normalizedHost = reward.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard isValidHost(normalizedHost) else {
+            throw TollError.invalidRewardHost(reward.host)
+        }
+        guard !SystemDomainPolicy().isProtected(normalizedHost) else {
+            throw TollError.protectedSystemDomain(reward.host)
+        }
+
+        let duplicateHost = existingRewards.contains {
+            $0.id != reward.id && $0.host.lowercased() == normalizedHost
+        }
+        guard !duplicateHost else {
+            throw TollError.duplicateRewardHost(normalizedHost)
+        }
+
+        try validateCondition(reward.condition, against: Set(habits.map(\.id)))
+
+        switch reward.grant {
+        case .timed(let duration):
+            guard duration.isFinite, duration > 0, duration <= maxTimedGrantDuration else {
+                throw TollError.invalidGrant
+            }
+        case .restOfDay:
+            break
+        }
+
+        guard reward.commitment.endsAt > reward.commitment.startedAt,
+              reward.commitment.endsAt > now else {
+            throw TollError.invalidCommitment
+        }
+
+        var normalized = reward
+        normalized.title = trimmedTitle
+        normalized.host = normalizedHost
+        return normalized
     }
 
     @discardableResult
@@ -376,6 +481,7 @@ public final class TollEngine {
 
     private func commitAndEnforce(_ candidate: TollState, at now: Date) throws {
         let previousState = state
+        let previousAppliedHosts = lastAppliedHosts
         let targetHosts = Self.evaluateBlockedHosts(in: candidate, at: now, calendar: calendar)
 
         try persistState(candidate)
@@ -397,11 +503,13 @@ public final class TollEngine {
 
                 let revertHosts = Self.evaluateBlockedHosts(in: previousState, at: now, calendar: calendar)
                 var revertError: Error?
-                do {
-                    try hostBlocker.applyBlockedHosts(revertHosts)
-                    lastAppliedHosts = revertHosts
-                } catch {
-                    revertError = error
+                if !(previousAppliedHosts == nil && revertHosts.isEmpty) {
+                    do {
+                        try hostBlocker.applyBlockedHosts(revertHosts)
+                        lastAppliedHosts = revertHosts
+                    } catch {
+                        revertError = error
+                    }
                 }
 
                 if persistError != nil || revertError != nil {
@@ -462,7 +570,13 @@ public final class TollEngine {
     }
 
     private func validateCondition(_ condition: UnlockCondition) throws {
-        let existingHabitIDs = Set(state.habits.map(\.id))
+        try Self.validateCondition(condition, against: Set(state.habits.map(\.id)))
+    }
+
+    private static func validateCondition(
+        _ condition: UnlockCondition,
+        against existingHabitIDs: Set<UUID>
+    ) throws {
         switch condition {
         case .daily(let requiredIDs):
             guard !requiredIDs.isEmpty else {
@@ -563,9 +677,82 @@ public final class TollEngine {
 
         do {
             return .loaded(try codec.decode(data))
-        } catch {
-            return .failed(error)
+        } catch let v2Error {
+            if let v1State = try? SessionStateCodec().decode(data) {
+                return .migratedFromV1(migrateV1SessionState(v1State, at: clock.now()))
+            }
+            return .failed(v2Error)
         }
+    }
+
+    private func migrateV1SessionState(_ v1State: SessionState, at now: Date) -> TollState {
+        let coldShower = HabitItem(
+            title: "Ducha fría",
+            subtitle: "Completar una ducha con agua fría",
+            symbolName: "snowflake"
+        )
+        let gym = HabitItem(
+            title: "Ir al gimnasio",
+            subtitle: "Completar una sesión de entrenamiento",
+            symbolName: "dumbbell.fill"
+        )
+        let study = HabitItem(
+            title: "Estudiar 1 hora",
+            subtitle: "Completar 60 minutos de estudio",
+            symbolName: "book.fill"
+        )
+
+        let idByHabit: [Habit: UUID] = [
+            .coldShower: coldShower.id,
+            .gym: gym.id,
+            .studyOneHour: study.id
+        ]
+
+        var completedByHabit: [UUID: Set<CalendarDay>] = [:]
+        for habit in v1State.completedHabits {
+            if let id = idByHabit[habit] {
+                completedByHabit[id] = [v1State.day]
+            }
+        }
+
+        let instagram = Reward(
+            title: "Instagram",
+            host: "instagram.com",
+            condition: .daily(requiredHabitIDs: [coldShower.id, gym.id, study.id]),
+            grant: .timed(duration: HabitTollConfiguration.defaultUnlockDuration),
+            commitment: Commitment(startedAt: now, endsAt: now.addingTimeInterval(24 * 3600))
+        )
+
+        let today = CalendarDay(date: now, calendar: calendar)
+        var usedPeriods: [UUID: Set<PeriodKey>] = [:]
+        var activeUnlocks: [UUID: RewardUnlock] = [:]
+
+        if v1State.day == today && v1State.unlockUsedForDay {
+            usedPeriods[instagram.id] = [.day(today)]
+            let status = HabitTollEngine.evaluateStatus(
+                for: v1State,
+                at: now,
+                calendar: calendar,
+                configuration: .default
+            )
+            if case let .unlocked(endTime, _) = status, let window = v1State.activeUnlock {
+                activeUnlocks[instagram.id] = RewardUnlock(
+                    rewardID: instagram.id,
+                    periodKey: .day(today),
+                    startedAt: window.startedAt,
+                    endTime: endTime
+                )
+            }
+        }
+
+        return TollState(
+            hasCompletedOnboarding: true,
+            habits: [coldShower, gym, study],
+            rewards: [instagram],
+            completedDaysByHabit: completedByHabit,
+            usedUnlockPeriodsByReward: usedPeriods,
+            activeUnlocks: activeUnlocks
+        )
     }
 
     private func enforce(_ hosts: Set<String>) throws {

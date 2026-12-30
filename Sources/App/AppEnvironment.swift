@@ -18,18 +18,16 @@ public enum AppEnvironment {
         socketPath: String = defaultSocketPath,
         stateFileURL: URL = defaultStateFileURL(),
         clock: Clock = SystemClock(),
-        calendar: Calendar = .current,
-        configuration: HabitTollConfiguration = .default
-    ) throws -> HabitTollEngine {
+        calendar: Calendar = .current
+    ) -> TollEngine {
         let client = UnixSocketHelperClient(socketPath: socketPath)
-        let blocker = try HostsBlocker(site: .instagram, executor: client)
+        let blocker = DynamicHostsBlocker(executor: client)
         let store = FileStateStore(fileURL: stateFileURL)
-        return HabitTollEngine(
+        return TollEngine(
             clock: clock,
             calendar: calendar,
-            configuration: configuration,
             store: store,
-            blocker: blocker
+            hostBlocker: blocker
         )
     }
 
@@ -37,16 +35,14 @@ public enum AppEnvironment {
         socketPath: String = defaultSocketPath,
         stateFileURL: URL = defaultStateFileURL(),
         clock: Clock = SystemClock(),
-        calendar: Calendar = .current,
-        configuration: HabitTollConfiguration = .default
-    ) throws -> HabitTollEngineService {
-        let engine = try makeLiveEngine(
+        calendar: Calendar = .current
+    ) -> TollEngineService {
+        let engine = makeLiveEngine(
             socketPath: socketPath,
             stateFileURL: stateFileURL,
             clock: clock,
-            calendar: calendar,
-            configuration: configuration
+            calendar: calendar
         )
-        return HabitTollEngineService(engine: engine)
+        return TollEngineService(engine: engine, clock: clock, calendar: calendar)
     }
 }
