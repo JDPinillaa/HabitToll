@@ -37,7 +37,8 @@ struct RewardEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var title: String
-    @State private var host: String
+    @State private var hosts: [String]
+    @State private var newHostInput: String = ""
     @State private var conditionMode: ConditionMode
     @State private var selectedHabitIDs: Set<UUID>
     @State private var targetDaysByHabit: [UUID: Int]
@@ -45,10 +46,6 @@ struct RewardEditorSheet: View {
     @State private var timedMinutes: Int
     @State private var commitmentDays: Int
     @State private var localValidationError: String?
-
-    private var preservedHosts: [String] {
-        existingReward.map { Array($0.hosts.dropFirst()) } ?? []
-    }
 
     init(
         viewModel: TollViewModel,
@@ -66,7 +63,7 @@ struct RewardEditorSheet: View {
 
         if let existing = existingReward {
             _title = State(initialValue: existing.title)
-            _host = State(initialValue: existing.hosts.first ?? "")
+            _hosts = State(initialValue: existing.hosts)
             switch existing.condition {
             case .daily(let ids):
                 _conditionMode = State(initialValue: .daily)
@@ -98,7 +95,7 @@ struct RewardEditorSheet: View {
             _commitmentDays = State(initialValue: matchingOption)
         } else {
             _title = State(initialValue: "")
-            _host = State(initialValue: "")
+            _hosts = State(initialValue: [])
             _conditionMode = State(initialValue: .daily)
             _selectedHabitIDs = State(initialValue: Set(habits.map(\.id)))
             _targetDaysByHabit = State(initialValue: [:])
@@ -162,32 +159,103 @@ struct RewardEditorSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 500, height: 590)
+        .frame(width: 520, height: 640)
     }
 
     private var siteSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Sitio a bloquear")
-                .font(.headline)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Sitios a bloquear")
+                    .font(.headline)
+                Spacer()
+                if !hosts.isEmpty {
+                    Text(RewardPresentation.hostsCountLabel(for: hosts))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            TextField("Título (ej. Redes sociales, Streaming, Instagram)", text: $title)
+                .textFieldStyle(.roundedBorder)
+
+            Text("Selecciona uno o varios sitios sugeridos, o agrega dominios personalizados:")
+                .font(.caption)
+                .foregroundStyle(.secondary)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(TollCatalog.rewardSiteSuggestions) { suggestion in
-                        Button(suggestion.title) {
-                            title = suggestion.title
-                            host = suggestion.host
+                        let isSelected = hosts.contains {
+                            $0.caseInsensitiveCompare(suggestion.host) == .orderedSame
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        Button {
+                            let updated = RewardHostListEditor.toggleSuggestion(suggestion, in: hosts)
+                            if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && updated.count == 1 {
+                                title = suggestion.title
+                            }
+                            hosts = updated
+                            localValidationError = nil
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "plus.circle")
+                                    .font(.caption)
+                                Text(suggestion.title)
+                                    .font(.caption.weight(.medium))
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(
+                                Capsule().fill(isSelected ? Color.accentColor.opacity(0.2) : Color(nsColor: .controlBackgroundColor))
+                            )
+                            .overlay(
+                                Capsule().strokeBorder(isSelected ? Color.accentColor : Color.secondary.opacity(0.25), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
 
-            TextField("Título (ej. Instagram, YouTube)", text: $title)
-                .textFieldStyle(.roundedBorder)
+            HStack(spacing: 8) {
+                TextField("Agregar host raíz (ej. instagram.com, tiktok.com)", text: $newHostInput)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        addPendingHosts()
+                    }
+                Button("Agregar") {
+                    addPendingHosts()
+                }
+                .buttonStyle(.bordered)
+                .disabled(newHostInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
 
-            TextField("Host raíz (ej. instagram.com)", text: $host)
-                .textFieldStyle(.roundedBorder)
+            if !hosts.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 6)], alignment: .leading, spacing: 6) {
+                    ForEach(hosts, id: \.self) { item in
+                        HStack(spacing: 6) {
+                            Text(item)
+                                .font(.caption.monospaced())
+                                .lineLimit(1)
+                            Spacer(minLength: 2)
+                            Button {
+                                hosts = RewardHostListEditor.remove(item, from: hosts)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Quitar \(item)")
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color.secondary.opacity(0.14))
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -287,7 +355,7 @@ struct RewardEditorSheet: View {
                     }
                 }
             } else {
-                Text("Al cumplir la meta, el sitio quedará desbloqueado hasta las 23:59 del mismo día.")
+                Text("Al cumplir la meta, todos los sitios de esta recompensa quedarán desbloqueados hasta las 23:59 del mismo día.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -323,8 +391,28 @@ struct RewardEditorSheet: View {
         }
     }
 
+    private func addPendingHosts() {
+        let appended = RewardHostListEditor.append(newHostInput, to: hosts)
+        hosts = appended.hosts
+        newHostInput = ""
+        if let duplicate = appended.duplicate {
+            localValidationError = "El dominio \(duplicate) ya está agregado en esta recompensa."
+        } else {
+            localValidationError = nil
+        }
+    }
+
     private func submit() {
         localValidationError = nil
+        let finalHosts = RewardHostListEditor.mergedForSubmit(hosts: hosts, pendingInput: newHostInput)
+        hosts = finalHosts
+        newHostInput = ""
+
+        guard !finalHosts.isEmpty else {
+            localValidationError = AppErrorPresenter.message(for: TollError.invalidRewardHost(""))
+            return
+        }
+
         guard !selectedHabitIDs.isEmpty else {
             localValidationError = "Selecciona al menos un hábito requerido."
             return
@@ -359,7 +447,7 @@ struct RewardEditorSheet: View {
             let draft = Reward(
                 id: existingReward?.id ?? UUID(),
                 title: title,
-                hosts: [host] + preservedHosts,
+                hosts: finalHosts,
                 condition: condition,
                 grant: grant,
                 commitment: Commitment(
@@ -387,7 +475,7 @@ struct RewardEditorSheet: View {
             if var updated = existingReward {
                 let now = viewModel.currentDate
                 updated.title = title
-                updated.hosts = [host] + preservedHosts
+                updated.hosts = finalHosts
                 updated.condition = condition
                 updated.grant = grant
                 updated.commitment = Commitment(
@@ -398,7 +486,7 @@ struct RewardEditorSheet: View {
             } else {
                 ok = await viewModel.addReward(
                     title: title,
-                    host: host,
+                    hosts: finalHosts,
                     condition: condition,
                     grant: grant,
                     commitmentDays: commitmentDays

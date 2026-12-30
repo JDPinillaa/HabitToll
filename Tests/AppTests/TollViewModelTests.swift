@@ -77,7 +77,7 @@ final class TollViewModelTests: XCTestCase {
         // Reward 1: Daily timed (20 min) for Instagram
         let addedIG = await viewModel.addReward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [studyID]),
             grant: .timed(duration: 20 * 60),
             commitmentDays: 30
@@ -85,7 +85,7 @@ final class TollViewModelTests: XCTestCase {
         // Reward 2: Daily rest-of-day for YouTube
         let addedYT = await viewModel.addReward(
             title: "YouTube",
-            host: "youtube.com",
+            hosts: ["youtube.com"],
             condition: .daily(requiredHabitIDs: [studyID, coldID]),
             grant: .restOfDay,
             commitmentDays: 90
@@ -134,7 +134,7 @@ final class TollViewModelTests: XCTestCase {
 
         let added = await viewModel.addReward(
             title: "Twitch",
-            host: "twitch.tv",
+            hosts: ["twitch.tv"],
             condition: .periodic(
                 period: .weekly,
                 targets: [
@@ -172,7 +172,7 @@ final class TollViewModelTests: XCTestCase {
         let readID = viewModel.habits[0].id
         _ = await viewModel.addReward(
             title: "Reddit",
-            host: "reddit.com",
+            hosts: ["reddit.com"],
             condition: .daily(requiredHabitIDs: [readID]),
             grant: .timed(duration: 15 * 60),
             commitmentDays: 7
@@ -220,7 +220,7 @@ final class TollViewModelTests: XCTestCase {
 
         let added = await viewModel.addReward(
             title: "Apple",
-            host: "apple.com",
+            hosts: ["apple.com"],
             condition: .daily(requiredHabitIDs: [studyID]),
             grant: .timed(duration: 20 * 60),
             commitmentDays: 30
@@ -356,6 +356,99 @@ final class TollViewModelTests: XCTestCase {
         )
         XCTAssertEqual(clampedWeekly[h1], 7)
         XCTAssertEqual(clampedWeekly[h2], 7)
+    }
+
+    func testMultiHostRewardBlocksUnlocksAndRelocksAllHostsTogether() async {
+        await viewModel.reconcile()
+        _ = await viewModel.addHabit(title: "Estudiar", subtitle: "", symbolName: "book.fill")
+        let studyID = viewModel.habits[0].id
+
+        let added = await viewModel.addReward(
+            title: "Redes sociales",
+            hosts: ["instagram.com", "tiktok.com", "x.com"],
+            condition: .daily(requiredHabitIDs: [studyID]),
+            grant: .timed(duration: 20 * 60),
+            commitmentDays: 30
+        )
+        XCTAssertTrue(added)
+        _ = await viewModel.completeOnboarding()
+
+        XCTAssertEqual(viewModel.blockedHosts, ["instagram.com", "tiktok.com", "x.com"])
+        XCTAssertEqual(viewModel.statusHeadline, "3 sitios bloqueados")
+        XCTAssertEqual(viewModel.rewards.first?.hosts, ["instagram.com", "tiktok.com", "x.com"])
+
+        // Completing required habit unlocks ALL hosts in the reward together
+        await viewModel.toggleHabit(studyID)
+        XCTAssertEqual(viewModel.blockedHosts, [])
+        let rewardID = viewModel.rewards[0].id
+        XCTAssertEqual(viewModel.formattedRemainingTime(for: rewardID), "20:00")
+
+        // Expiring the shared window re-blocks ALL hosts together
+        clock.advance(by: 20 * 60)
+        await viewModel.tick()
+        XCTAssertEqual(viewModel.blockedHosts, ["instagram.com", "tiktok.com", "x.com"])
+        XCTAssertEqual(blocker.appliedHostSets.last, ["instagram.com", "tiktok.com", "x.com"])
+    }
+
+    func testEditingExpiredMultiHostRewardUpdatesFullHostList() async {
+        await viewModel.reconcile()
+        _ = await viewModel.addHabit(title: "Estudiar", subtitle: "", symbolName: "book.fill")
+        let studyID = viewModel.habits[0].id
+
+        _ = await viewModel.addReward(
+            title: "Entretenimiento",
+            hosts: ["youtube.com", "twitch.tv"],
+            condition: .daily(requiredHabitIDs: [studyID]),
+            grant: .restOfDay,
+            commitmentDays: 7
+        )
+        _ = await viewModel.completeOnboarding()
+
+        // Expire commitment and update host list (remove twitch.tv, add reddit.com)
+        clock.advance(by: 7 * 24 * 3600 + 60)
+        await viewModel.tick()
+        var updated = viewModel.rewards[0]
+        updated.hosts = ["youtube.com", "reddit.com"]
+        updated.commitment = Commitment(
+            startedAt: clock.now(),
+            endsAt: clock.now().addingTimeInterval(30 * 24 * 3600)
+        )
+
+        let ok = await viewModel.updateReward(updated)
+        XCTAssertTrue(ok)
+        XCTAssertEqual(viewModel.rewards[0].hosts, ["youtube.com", "reddit.com"])
+        XCTAssertEqual(viewModel.blockedHosts, ["youtube.com", "reddit.com"])
+    }
+
+    func testRewardHostListEditorParsesTogglesDeduplicatesAndMergesPendingInput() {
+        let initial = RewardHostListEditor.append("Instagram.COM, tiktok.com", to: [])
+        XCTAssertEqual(initial.hosts, ["instagram.com", "tiktok.com"])
+        XCTAssertNil(initial.duplicate)
+
+        // Duplicate rejected within same reward
+        let dup = RewardHostListEditor.append("INSTAGRAM.com", to: initial.hosts)
+        XCTAssertEqual(dup.hosts, ["instagram.com", "tiktok.com"])
+        XCTAssertEqual(dup.duplicate, "instagram.com")
+
+        // Toggling suggestion removes existing host, then adds a new one
+        let igSuggestion = RewardSiteSuggestion(id: "instagram", title: "Instagram", host: "instagram.com")
+        let ytSuggestion = RewardSiteSuggestion(id: "youtube", title: "YouTube", host: "youtube.com")
+        let toggledOff = RewardHostListEditor.toggleSuggestion(igSuggestion, in: initial.hosts)
+        XCTAssertEqual(toggledOff, ["tiktok.com"])
+        let toggledOn = RewardHostListEditor.toggleSuggestion(ytSuggestion, in: toggledOff)
+        XCTAssertEqual(toggledOn, ["tiktok.com", "youtube.com"])
+
+        // mergedForSubmit includes untoggled pending input without duplicating existing hosts
+        let merged = RewardHostListEditor.mergedForSubmit(
+            hosts: toggledOn,
+            pendingInput: "x.com, tiktok.com"
+        )
+        XCTAssertEqual(merged, ["tiktok.com", "youtube.com", "x.com"])
+
+        // Empty host error message guides user to add at least one root host
+        let emptyHostMsg = AppErrorPresenter.message(for: TollError.invalidRewardHost(""))
+        XCTAssertTrue(emptyHostMsg.contains("al menos un dominio"))
+        XCTAssertEqual(RewardPresentation.hostsCountLabel(for: merged), "3 sitios")
     }
 
     private func makeDate(year: Int, month: Int, day: Int, hour: Int, minute: Int) -> Date {

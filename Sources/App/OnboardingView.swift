@@ -88,7 +88,7 @@ struct OnboardingView: View {
             Text(
                 step == 1
                     ? "Define tus propios hábitos diarios. Puedes editar o quitar cualquier elemento libremente antes de activar."
-                    : "Revisa bien cada host y regla. El bloqueo y el contrato de compromiso comenzarán recién cuando pulses Activar HabitToll."
+                    : "Revisa bien cada sitio y regla. Puedes agrupar varios sitios en una misma recompensa; el bloqueo y el compromiso comenzarán recién cuando pulses Activar HabitToll."
             )
             .font(.callout)
             .foregroundStyle(.secondary)
@@ -264,14 +264,12 @@ struct OnboardingView: View {
             } else {
                 ForEach(draftRewards) { reward in
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(reward.title)
-                                .font(.headline)
-                            Text(reward.hosts.joined(separator: ", "))
-                                .font(.caption.monospaced())
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                        HStack(alignment: .top) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(reward.title)
+                                    .font(.headline)
+                                RewardHostsBadgeList(hosts: reward.hosts)
+                            }
                             Spacer()
                             Button("Editar") {
                                 editingDraftReward = reward

@@ -154,7 +154,7 @@ struct DashboardView: View {
             }
 
             if viewModel.rewards.isEmpty {
-                Text("Agrega una recompensa para bloquear un sitio y vincularlo a tus hábitos.")
+                Text("Agrega una recompensa para bloquear uno o varios sitios y vincularlos a tus hábitos.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else {
@@ -292,18 +292,11 @@ private struct RewardCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
-                        Text(reward.title)
-                            .font(.headline)
-                        Text(reward.hosts.joined(separator: ", "))
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.secondary.opacity(0.14)))
-                    }
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(reward.title)
+                        .font(.headline)
+                    RewardHostsBadgeList(hosts: reward.hosts)
                     Text("\(RewardPresentation.conditionSummary(for: reward.condition)) · \(RewardPresentation.grantSummary(for: reward.grant))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -420,6 +413,28 @@ private struct RewardCardView: View {
                             .tint(capped >= target.requiredDays ? .green : .accentColor)
                     }
                 }
+            }
+        }
+    }
+}
+
+struct RewardHostsBadgeList: View {
+    let hosts: [String]
+
+    var body: some View {
+        LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 115), spacing: 6)],
+            alignment: .leading,
+            spacing: 4
+        ) {
+            ForEach(hosts, id: \.self) { host in
+                Text(host)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.secondary.opacity(0.14)))
             }
         }
     }

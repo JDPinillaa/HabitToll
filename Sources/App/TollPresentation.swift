@@ -164,6 +164,10 @@ public enum RewardPresentation {
         }
     }
 
+    public static func hostsCountLabel(for hosts: [String]) -> String {
+        hosts.count == 1 ? "1 sitio" : "\(hosts.count) sitios"
+    }
+
     public static func commitmentSummary(for commitment: Commitment, at now: Date) -> String {
         let dateText = shortDateFormatter.string(from: commitment.endsAt)
         guard commitment.isActive(at: now) else {
@@ -200,6 +204,52 @@ public enum RewardFormDefaults {
             result[id] = fallback
         }
         return result
+    }
+}
+
+public enum RewardHostListEditor {
+    public static func parseInput(_ raw: String) -> [String] {
+        let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ",;"))
+        return raw
+            .components(separatedBy: separators)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+    }
+
+    public static func append(_ raw: String, to current: [String]) -> (hosts: [String], duplicate: String?) {
+        let tokens = parseInput(raw)
+        var result = current
+        var seen = Set(current.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        var firstDuplicate: String?
+
+        for token in tokens {
+            if seen.insert(token).inserted {
+                result.append(token)
+            } else if firstDuplicate == nil {
+                firstDuplicate = token
+            }
+        }
+        return (result, firstDuplicate)
+    }
+
+    public static func remove(_ host: String, from current: [String]) -> [String] {
+        let target = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return current.filter { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != target }
+    }
+
+    public static func toggleSuggestion(
+        _ suggestion: RewardSiteSuggestion,
+        in current: [String]
+    ) -> [String] {
+        let normalized = suggestion.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if current.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalized }) {
+            return remove(normalized, from: current)
+        }
+        return current + [normalized]
+    }
+
+    public static func mergedForSubmit(hosts: [String], pendingInput: String) -> [String] {
+        append(pendingInput, to: hosts).hosts
     }
 }
 
@@ -248,11 +298,14 @@ public enum AppErrorPresenter {
             case .invalidRewardTitle:
                 return "Ingresa un título válido para la recompensa."
             case .invalidRewardHost(let host):
+                if host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return "Agrega al menos un dominio raíz válido (por ejemplo, instagram.com o youtube.com)."
+                }
                 return "El dominio \"\(host)\" no es válido. Usa un host raíz como instagram.com o youtube.com."
             case .protectedSystemDomain(let host):
                 return "No se puede bloquear \"\(host)\" porque es un dominio crítico del sistema."
             case .duplicateRewardHost(let host):
-                return "Ya existe una recompensa configurada para \(host)."
+                return "El dominio \(host) ya está incluido en esta u otra recompensa."
             case .invalidCondition:
                 return "Revisa las condiciones de hábitos y días requeridos para esta recompensa."
             case .invalidGrant:
