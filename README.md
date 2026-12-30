@@ -90,6 +90,8 @@ Este paso instala el binario en `/Library/PrivilegedHelperTools/com.habittoll.he
 sudo ./scripts/install-helper.sh
 ```
 
+> **Importante al actualizar:** la versión con múltiples sitios por recompensa persiste el campo `hosts` (lista) en `state.json`. Un `HabitTollHelper` instalado de una versión anterior no puede decodificar ese formato y fallará cerrado (*fail-closed*) por diseño; siempre recompila y ejecuta `sudo ./scripts/install-helper.sh` junto con la actualización de `HabitTollApp`.
+
 ### 3. Ejecutar la aplicación
 
 ```bash

@@ -829,6 +829,40 @@ final class TollDaemonReconcilerTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: stateURL), bytesBeforeExpiry)
     }
 
+    func testPersistedRewardWithEmptyHostsArrayFailsClosedInDaemonAndPolicyExecutor() throws {
+        let ledgerURL = tempDir.appendingPathComponent("missing-ledger.json")
+        let now = clock.now()
+        let study = HabitItem(title: "Estudiar")
+        let emptyReward = Reward(
+            title: "Tampered",
+            hosts: [],
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .restOfDay,
+            commitment: Commitment(startedAt: now, endsAt: now.addingTimeInterval(30 * 24 * 3600))
+        )
+        let emptyState = TollState(hasCompletedOnboarding: true, habits: [study], rewards: [emptyReward])
+        try TollStateCodec().encode(emptyState).write(to: stateURL)
+
+        let reconciler = makeReconciler(
+            fallbackBlockedHosts: ["instagram.com"],
+            ledger: FileCommittedHostsLedger(fileURL: ledgerURL)
+        )
+        XCTAssertEqual(try reconciler.reconcileOnce(), .corruptedOrUnreadable)
+        XCTAssertTrue(try String(contentsOf: hostsURL, encoding: .utf8).contains("0.0.0.0 instagram.com"))
+
+        // Policy executor must also reject .unblock and .block as corrupted state
+        let spy = SpyOpExecutor()
+        let policyExecutor = StateBackedDomainPolicyExecutor(
+            stateStore: FileStateStore(fileURL: stateURL),
+            wrapped: spy,
+            clock: clock,
+            calendar: calendar,
+            ledger: FileCommittedHostsLedger(fileURL: ledgerURL)
+        )
+        XCTAssertThrowsError(try policyExecutor.execute(.unblock))
+        XCTAssertTrue(spy.operations.isEmpty)
+    }
+
     private func makeReconciler(
         fallbackBlockedHosts: Set<String> = [],
         ledger: CommittedHostsLedger? = nil

@@ -1249,6 +1249,72 @@ final class TollEngineTests: XCTestCase {
         XCTAssertEqual(blocked, ["instagram.com"])
         XCTAssertTrue(engine.state.activeUnlocks.isEmpty)
     }
+
+    func testDecodingPersistedRewardRejectsEmptyOrBlankHostsFailClosed() throws {
+        let now = clock.now()
+        let study = HabitItem(title: "Estudiar")
+        let commit = Commitment(startedAt: now, endsAt: now.addingTimeInterval(7 * 24 * 3600))
+
+        // Case 1: Persisted v2 TollState with empty hosts: []
+        let emptyReward = Reward(
+            title: "Empty",
+            hosts: [],
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .restOfDay,
+            commitment: commit
+        )
+        let emptyStateData = try TollStateCodec().encode(
+            TollState(hasCompletedOnboarding: true, habits: [study], rewards: [emptyReward])
+        )
+        XCTAssertThrowsError(try TollStateCodec().decode(emptyStateData))
+
+        // TollEngine.reconcile() treats it as corruptedOrUnreadableState (fail-closed, disk untouched)
+        store.data = emptyStateData
+        let engine = TollEngine(
+            clock: clock,
+            calendar: calendar,
+            store: store,
+            hostBlocker: blocker,
+            fallbackBlockedHosts: ["instagram.com"]
+        )
+        XCTAssertThrowsError(try engine.reconcile()) { error in
+            guard case TollError.corruptedOrUnreadableState = error else {
+                XCTFail("Expected corruptedOrUnreadableState, got \(error)")
+                return
+            }
+        }
+        XCTAssertEqual(blocker.appliedHostSets, [["instagram.com"]])
+        XCTAssertEqual(store.data, emptyStateData)
+
+        // Case 2: hosts containing only whitespace
+        let blankReward = Reward(
+            title: "Blank",
+            hosts: ["   "],
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .restOfDay,
+            commitment: commit
+        )
+        let blankStateData = try TollStateCodec().encode(
+            TollState(hasCompletedOnboarding: true, habits: [study], rewards: [blankReward])
+        )
+        XCTAssertThrowsError(try TollStateCodec().decode(blankStateData))
+
+        // Case 3: legacy single-host payload with blank host
+        let legacyBlank = LegacyRewardPayload(
+            id: UUID(),
+            title: "Legacy Blank",
+            host: "  ",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .restOfDay,
+            commitment: commit
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        let legacyBlankData = try encoder.encode(legacyBlank)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        XCTAssertThrowsError(try decoder.decode(Reward.self, from: legacyBlankData))
+    }
 }
 
 private struct LegacyRewardPayload: Codable {
