@@ -66,34 +66,38 @@ final class DynamicHostsBlockerTests: XCTestCase {
         try engine.addHabit(gym)
 
         let end = clock.now().addingTimeInterval(30 * 24 * 3600)
-        try engine.addReward(Reward(
+        let instagram = Reward(
             title: "Instagram",
             hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: clock.now(), endsAt: end)
-        ))
-        try engine.addReward(Reward(
+        )
+        let youtube = Reward(
             title: "YouTube",
             hosts: ["youtube.com"],
             condition: .daily(requiredHabitIDs: [gym.id]),
             grant: .restOfDay,
             commitment: Commitment(startedAt: clock.now(), endsAt: end)
-        ))
+        )
+        try engine.addReward(instagram)
+        try engine.addReward(youtube)
 
         let bothBlocked = try String(contentsOf: hostsURL, encoding: .utf8)
         XCTAssertTrue(bothBlocked.contains("0.0.0.0 instagram.com"))
         XCTAssertTrue(bothBlocked.contains("0.0.0.0 youtube.com"))
         XCTAssertTrue(bothBlocked.contains("0.0.0.0 youtu.be"))
 
-        // Unlock Instagram only -> YouTube remains blocked
+        // Complete study & unlock Instagram only -> YouTube remains blocked
         _ = try engine.setHabitCompleted(study.id, completed: true)
+        _ = try engine.unlockReward(id: instagram.id)
         let onlyYouTube = try String(contentsOf: hostsURL, encoding: .utf8)
         XCTAssertFalse(onlyYouTube.contains("instagram.com"))
         XCTAssertTrue(onlyYouTube.contains("0.0.0.0 youtube.com"))
 
-        // Unlock YouTube too -> hosts cleanly restored to external content
+        // Complete gym & unlock YouTube too -> hosts cleanly restored to external content
         _ = try engine.setHabitCompleted(gym.id, completed: true)
+        _ = try engine.unlockReward(id: youtube.id)
         XCTAssertEqual(try String(contentsOf: hostsURL, encoding: .utf8), initialHosts)
 
         // 20 minutes later -> Instagram re-blocks while YouTube stays unlocked

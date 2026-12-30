@@ -171,7 +171,6 @@ public final class TollEngine {
 
         var candidate = state
         candidate.rewards.append(normalized)
-        grantEligibleUnlocks(in: &candidate, at: now, rewardID: normalized.id)
         try commitAndEnforce(candidate, at: now)
     }
 
@@ -192,7 +191,6 @@ public final class TollEngine {
         candidate.rewards[index] = normalized
         candidate.activeUnlocks.removeValue(forKey: reward.id)
         candidate.usedUnlockPeriodsByReward.removeValue(forKey: reward.id)
-        grantEligibleUnlocks(in: &candidate, at: now, rewardID: normalized.id)
         try commitAndEnforce(candidate, at: now)
     }
 
@@ -359,38 +357,63 @@ public final class TollEngine {
             candidate.completedDaysByHabit[habitID]?.remove(today)
         }
 
-        grantEligibleUnlocks(in: &candidate, at: now)
-
         _ = pruneHistory(in: &candidate, at: now)
         try commitAndEnforce(candidate, at: now)
         return Self.evaluateBlockedHosts(in: state, at: now, calendar: calendar)
     }
 
-    private func grantEligibleUnlocks(in candidate: inout TollState, at now: Date, rewardID: UUID? = nil) {
-        for reward in candidate.rewards
-        where reward.commitment.isActive(at: now) && (rewardID == nil || reward.id == rewardID) {
-            let period = Self.currentPeriodKey(for: reward.condition, at: now, calendar: calendar)
-            let alreadyUsed = candidate.usedUnlockPeriodsByReward[reward.id]?.contains(period) == true
-            let alreadyUnlocked = candidate.activeUnlocks[reward.id] != nil
+    @discardableResult
+    public func unlockReward(id: UUID) throws -> Set<String> {
+        try ensureReconciled()
+        guard let reward = state.rewards.first(where: { $0.id == id }) else {
+            throw TollError.rewardNotFound(id)
+        }
 
-            if !alreadyUsed && !alreadyUnlocked,
-               Self.isConditionSatisfied(
-                   reward.condition,
-                   in: period,
-                   history: candidate.completedDaysByHabit,
-                   calendar: calendar
-               ) {
-                let endTime = Self.computeEndTime(for: reward.grant, startedAt: now, calendar: calendar)
-                let unlock = RewardUnlock(
-                    rewardID: reward.id,
-                    periodKey: period,
-                    startedAt: now,
-                    endTime: endTime
-                )
-                candidate.usedUnlockPeriodsByReward[reward.id, default: []].insert(period)
-                candidate.activeUnlocks[reward.id] = unlock
+        let now = clock.now()
+        guard reward.commitment.isActive(at: now) else {
+            throw TollError.rewardNotEligibleForUnlock(rewardID: id)
+        }
+
+        var candidate = state
+
+        // Prune expired/invalid active unlocks before checking eligibility
+        for (rewardID, unlock) in candidate.activeUnlocks {
+            guard let existingReward = candidate.rewards.first(where: { $0.id == rewardID }),
+                  Self.isValidUnlock(unlock, for: existingReward, in: candidate, at: now, calendar: calendar) else {
+                candidate.activeUnlocks.removeValue(forKey: rewardID)
+                continue
             }
         }
+
+        let period = Self.currentPeriodKey(for: reward.condition, at: now, calendar: calendar)
+        let alreadyUsed = candidate.usedUnlockPeriodsByReward[reward.id]?.contains(period) == true
+        let alreadyUnlocked = candidate.activeUnlocks[reward.id] != nil
+        guard !alreadyUsed && !alreadyUnlocked else {
+            throw TollError.unlockAlreadyUsedForPeriod(rewardID: id)
+        }
+
+        guard Self.isConditionSatisfied(
+            reward.condition,
+            in: period,
+            history: candidate.completedDaysByHabit,
+            calendar: calendar
+        ) else {
+            throw TollError.rewardNotEligibleForUnlock(rewardID: id)
+        }
+
+        let endTime = Self.computeEndTime(for: reward.grant, startedAt: now, calendar: calendar)
+        let unlock = RewardUnlock(
+            rewardID: reward.id,
+            periodKey: period,
+            startedAt: now,
+            endTime: endTime
+        )
+        candidate.usedUnlockPeriodsByReward[reward.id, default: []].insert(period)
+        candidate.activeUnlocks[reward.id] = unlock
+
+        _ = pruneHistory(in: &candidate, at: now)
+        try commitAndEnforce(candidate, at: now)
+        return Self.evaluateBlockedHosts(in: state, at: now, calendar: calendar)
     }
 
     // MARK: - Pure Static Evaluators
@@ -459,10 +482,20 @@ public final class TollEngine {
             }
         }
 
+        let eligible = status == .blocked
+            && !used
+            && isConditionSatisfied(
+                reward.condition,
+                in: period,
+                history: state.completedDaysByHabit,
+                calendar: calendar
+            )
+
         return RewardProgress(
             rewardID: reward.id,
             status: status,
             unlockUsedInCurrentPeriod: used,
+            isEligibleToUnlock: eligible,
             commitmentActive: reward.commitment.isActive(at: now),
             habitCounts: counts,
             habitTargets: targets

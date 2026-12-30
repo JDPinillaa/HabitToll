@@ -51,6 +51,7 @@ public struct RewardProgress: Equatable, Sendable {
     public let rewardID: UUID
     public let status: RewardStatus
     public let unlockUsedInCurrentPeriod: Bool
+    public let isEligibleToUnlock: Bool
     public let commitmentActive: Bool
     public let habitCounts: [UUID: Int]
     public let habitTargets: [UUID: Int]
@@ -59,6 +60,7 @@ public struct RewardProgress: Equatable, Sendable {
         rewardID: UUID,
         status: RewardStatus,
         unlockUsedInCurrentPeriod: Bool,
+        isEligibleToUnlock: Bool = false,
         commitmentActive: Bool,
         habitCounts: [UUID: Int],
         habitTargets: [UUID: Int]
@@ -66,6 +68,7 @@ public struct RewardProgress: Equatable, Sendable {
         self.rewardID = rewardID
         self.status = status
         self.unlockUsedInCurrentPeriod = unlockUsedInCurrentPeriod
+        self.isEligibleToUnlock = isEligibleToUnlock
         self.commitmentActive = commitmentActive
         self.habitCounts = habitCounts
         self.habitTargets = habitTargets

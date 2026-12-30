@@ -152,6 +152,16 @@ public enum RewardPresentation {
         }
     }
 
+    public static func unlockActionTitle(for grant: UnlockGrant) -> String {
+        switch grant {
+        case .timed(let duration):
+            let minutes = max(1, Int(round(duration / 60)))
+            return "Desbloquear (\(minutes) min)"
+        case .restOfDay:
+            return "Desbloquear hoy"
+        }
+    }
+
     public static func conditionSummary(for condition: UnlockCondition) -> String {
         switch condition {
         case .daily(let requiredIDs):
@@ -324,6 +334,10 @@ public enum AppErrorPresenter {
                 return "Este compromiso sigue activo; no se puede editar ni eliminar hasta su vencimiento."
             case .habitLockedForCurrentPeriod:
                 return "Este hábito ya se utilizó para desbloquear una recompensa en el período actual."
+            case .rewardNotEligibleForUnlock:
+                return "Todavía no cumples los requisitos activos para desbloquear esta recompensa."
+            case .unlockAlreadyUsedForPeriod:
+                return "Ya utilizaste el desbloqueo disponible para esta recompensa en el período actual."
             case .corruptedOrUnreadableState:
                 return "No se pudo leer el estado local guardado. El sistema permanece en modo seguro (fail-closed)."
             case .persistenceFailed:
