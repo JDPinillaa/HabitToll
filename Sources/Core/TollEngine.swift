@@ -10,9 +10,18 @@ public final class TollEngine {
     private let codec: TollStateCodec
     private let fallbackBlockedHosts: Set<String>
     private var hasReconciled = false
+    private var lastAppliedHosts: Set<String>?
 
     private static let durationRoundingTolerance: TimeInterval = 0.001
     private static let maxTimedGrantDuration: TimeInterval = 24 * 60 * 60
+    private static let historyRetentionDays: Int = 400
+    private static let reservedTLDs: Set<String> = ["local", "localhost"]
+
+    private enum StateLoadResult {
+        case notFound
+        case loaded(TollState)
+        case failed(Error)
+    }
 
     public init(
         clock: Clock,
@@ -58,37 +67,53 @@ public final class TollEngine {
     public func reconcile() throws -> Set<String> {
         let now = clock.now()
 
-        guard var resolved = loadPersistedState() else {
+        switch loadPersistedState() {
+        case .notFound:
             let fresh = TollState()
+            let hosts = fallbackBlockedHosts
+            try enforce(hosts)
             state = fresh
-            try enforce(fallbackBlockedHosts)
             hasReconciled = true
-            try persistState(fresh)
-            return fallbackBlockedHosts
-        }
+            return hosts
 
-        var stateChanged = false
-        for (rewardID, unlock) in resolved.activeUnlocks {
-            guard let reward = resolved.rewards.first(where: { $0.id == rewardID }) else {
-                resolved.activeUnlocks.removeValue(forKey: rewardID)
-                stateChanged = true
-                continue
+        case .failed(let loadError):
+            hasReconciled = false
+            let hostsToEnforce = fallbackBlockedHosts
+                .union(Self.evaluateBlockedHosts(in: state, at: now, calendar: calendar))
+                .union(lastAppliedHosts ?? [])
+            if !hostsToEnforce.isEmpty {
+                try enforce(hostsToEnforce)
             }
-            if !Self.isValidUnlock(unlock, for: reward, in: resolved, at: now, calendar: calendar) {
-                resolved.activeUnlocks.removeValue(forKey: rewardID)
+            throw TollError.corruptedOrUnreadableState(underlying: loadError)
+
+        case .loaded(var resolved):
+            var stateChanged = false
+            for (rewardID, unlock) in resolved.activeUnlocks {
+                guard let reward = resolved.rewards.first(where: { $0.id == rewardID }) else {
+                    resolved.activeUnlocks.removeValue(forKey: rewardID)
+                    stateChanged = true
+                    continue
+                }
+                if !Self.isValidUnlock(unlock, for: reward, in: resolved, at: now, calendar: calendar) {
+                    resolved.activeUnlocks.removeValue(forKey: rewardID)
+                    stateChanged = true
+                }
+            }
+
+            if pruneHistory(in: &resolved, at: now) {
                 stateChanged = true
             }
-        }
 
-        let hosts = Self.evaluateBlockedHosts(in: resolved, at: now, calendar: calendar)
-        state = resolved
-        try enforce(hosts)
-        hasReconciled = true
+            let hosts = Self.evaluateBlockedHosts(in: resolved, at: now, calendar: calendar)
+            try enforce(hosts)
+            state = resolved
+            hasReconciled = true
 
-        if stateChanged {
-            try persistState(resolved)
+            if stateChanged {
+                try persistState(resolved)
+            }
+            return hosts
         }
-        return hosts
     }
 
     public func addHabit(_ habit: HabitItem) throws {
@@ -104,8 +129,7 @@ public final class TollEngine {
 
         var candidate = state
         candidate.habits.append(normalized)
-        try persistState(candidate)
-        state = candidate
+        try commitAndEnforce(candidate, at: clock.now())
     }
 
     public func removeHabit(id: UUID) throws {
@@ -124,8 +148,7 @@ public final class TollEngine {
         var candidate = state
         candidate.habits.remove(at: index)
         candidate.completedDaysByHabit.removeValue(forKey: id)
-        try persistState(candidate)
-        state = candidate
+        try commitAndEnforce(candidate, at: now)
     }
 
     public func addReward(_ reward: Reward) throws {
@@ -187,6 +210,9 @@ public final class TollEngine {
             throw TollError.invalidCommitmentRenewal
         }
 
+        // Ensure all referenced habits still exist and the condition remains satisfiable
+        try validateCondition(existing.condition)
+
         var candidate = state
         candidate.rewards[index].commitment = Commitment(
             startedAt: existing.commitment.startedAt,
@@ -203,8 +229,7 @@ public final class TollEngine {
 
         var candidate = state
         candidate.hasCompletedOnboarding = true
-        try persistState(candidate)
-        state = candidate
+        try commitAndEnforce(candidate, at: clock.now())
     }
 
     @discardableResult
@@ -230,9 +255,8 @@ public final class TollEngine {
         if completed {
             candidate.completedDaysByHabit[habitID, default: []].insert(today)
         } else {
-            // Do not allow unchecking today's habit if a reward already earned an unlock depending on today
-            if !canUncheckHabit(habitID, on: today, at: now, in: candidate) {
-                return Self.evaluateBlockedHosts(in: state, at: now, calendar: calendar)
+            guard canUncheckHabit(habitID, on: today, at: now, in: candidate) else {
+                throw TollError.habitLockedForCurrentPeriod(habitID: habitID)
             }
             candidate.completedDaysByHabit[habitID]?.remove(today)
         }
@@ -261,6 +285,7 @@ public final class TollEngine {
             }
         }
 
+        _ = pruneHistory(in: &candidate, at: now)
         try commitAndEnforce(candidate, at: now)
         return Self.evaluateBlockedHosts(in: state, at: now, calendar: calendar)
     }
@@ -351,29 +376,32 @@ public final class TollEngine {
 
     private func commitAndEnforce(_ candidate: TollState, at now: Date) throws {
         let previousState = state
-        let previousHosts = Self.evaluateBlockedHosts(in: previousState, at: now, calendar: calendar)
         let targetHosts = Self.evaluateBlockedHosts(in: candidate, at: now, calendar: calendar)
 
         try persistState(candidate)
 
-        if targetHosts != previousHosts {
+        if lastAppliedHosts != targetHosts {
             do {
                 try hostBlocker.applyBlockedHosts(targetHosts)
+                lastAppliedHosts = targetHosts
             } catch let enforcementError {
+                lastAppliedHosts = nil
+                hasReconciled = false
+
                 var persistError: Error?
                 do {
                     try persist(previousState)
                 } catch {
                     persistError = error
-                    hasReconciled = false
                 }
 
+                let revertHosts = Self.evaluateBlockedHosts(in: previousState, at: now, calendar: calendar)
                 var revertError: Error?
                 do {
-                    try hostBlocker.applyBlockedHosts(previousHosts)
+                    try hostBlocker.applyBlockedHosts(revertHosts)
+                    lastAppliedHosts = revertHosts
                 } catch {
                     revertError = error
-                    hasReconciled = false
                 }
 
                 if persistError != nil || revertError != nil {
@@ -397,7 +425,7 @@ public final class TollEngine {
         }
 
         let normalizedHost = reward.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard Self.isBasicValidHost(normalizedHost) else {
+        guard Self.isValidHost(normalizedHost) else {
             throw TollError.invalidRewardHost(reward.host)
         }
 
@@ -408,8 +436,31 @@ public final class TollEngine {
             throw TollError.duplicateRewardHost(normalizedHost)
         }
 
+        try validateCondition(reward.condition)
+
+        switch reward.grant {
+        case .timed(let duration):
+            guard duration.isFinite, duration > 0, duration <= Self.maxTimedGrantDuration else {
+                throw TollError.invalidGrant
+            }
+        case .restOfDay:
+            break
+        }
+
+        guard reward.commitment.endsAt > reward.commitment.startedAt,
+              reward.commitment.endsAt > now else {
+            throw TollError.invalidCommitment
+        }
+
+        var normalized = reward
+        normalized.title = trimmedTitle
+        normalized.host = normalizedHost
+        return normalized
+    }
+
+    private func validateCondition(_ condition: UnlockCondition) throws {
         let existingHabitIDs = Set(state.habits.map(\.id))
-        switch reward.condition {
+        switch condition {
         case .daily(let requiredIDs):
             guard !requiredIDs.isEmpty else {
                 throw TollError.invalidCondition("Daily reward requires at least one habit")
@@ -437,25 +488,6 @@ public final class TollEngine {
                 }
             }
         }
-
-        switch reward.grant {
-        case .timed(let duration):
-            guard duration.isFinite, duration > 0, duration <= Self.maxTimedGrantDuration else {
-                throw TollError.invalidGrant
-            }
-        case .restOfDay:
-            break
-        }
-
-        guard reward.commitment.endsAt > reward.commitment.startedAt,
-              reward.commitment.endsAt > now else {
-            throw TollError.invalidCommitment
-        }
-
-        var normalized = reward
-        normalized.title = trimmedTitle
-        normalized.host = normalizedHost
-        return normalized
     }
 
     private func canUncheckHabit(
@@ -464,30 +496,82 @@ public final class TollEngine {
         at now: Date,
         in currentState: TollState
     ) -> Bool {
+        var simulatedHistory = currentState.completedDaysByHabit
+        simulatedHistory[habitID]?.remove(today)
+
         for reward in currentState.rewards where reward.condition.referencedHabitIDs.contains(habitID) {
             let period = Self.currentPeriodKey(for: reward.condition, at: now, calendar: calendar)
-            if currentState.usedUnlockPeriodsByReward[reward.id]?.contains(period) == true {
+            let usedInPeriod = currentState.usedUnlockPeriodsByReward[reward.id]?.contains(period) == true
+            if usedInPeriod,
+               !Self.isConditionSatisfied(
+                   reward.condition,
+                   in: period,
+                   history: simulatedHistory,
+                   calendar: calendar
+               ) {
                 return false
             }
         }
         return true
     }
 
-    private func loadPersistedState() -> TollState? {
-        do {
-            guard let data = try store.load() else {
-                return nil
+    private func pruneHistory(in tollState: inout TollState, at now: Date) -> Bool {
+        var changed = false
+        let cutoffDate = calendar.date(byAdding: .day, value: -Self.historyRetentionDays, to: now) ?? now
+        let cutoffDay = CalendarDay(date: cutoffDate, calendar: calendar)
+
+        for (habitID, days) in tollState.completedDaysByHabit {
+            let filtered = days.filter { day in
+                if day.year != cutoffDay.year { return day.year > cutoffDay.year }
+                if day.month != cutoffDay.month { return day.month > cutoffDay.month }
+                return day.day >= cutoffDay.day
             }
-            return try codec.decode(data)
+            if filtered.count != days.count {
+                tollState.completedDaysByHabit[habitID] = filtered
+                changed = true
+            }
+        }
+
+        for reward in tollState.rewards {
+            guard let usedPeriods = tollState.usedUnlockPeriodsByReward[reward.id] else { continue }
+            let currentPeriod = Self.currentPeriodKey(for: reward.condition, at: now, calendar: calendar)
+            let activePeriod = tollState.activeUnlocks[reward.id]?.periodKey
+            let kept = usedPeriods.filter { $0 == currentPeriod || $0 == activePeriod }
+            if kept.count != usedPeriods.count {
+                tollState.usedUnlockPeriodsByReward[reward.id] = kept
+                changed = true
+            }
+        }
+
+        return changed
+    }
+
+    private func loadPersistedState() -> StateLoadResult {
+        let data: Data?
+        do {
+            data = try store.load()
         } catch {
-            return nil
+            return .failed(error)
+        }
+
+        guard let data else {
+            return .notFound
+        }
+
+        do {
+            return .loaded(try codec.decode(data))
+        } catch {
+            return .failed(error)
         }
     }
 
     private func enforce(_ hosts: Set<String>) throws {
         do {
             try hostBlocker.applyBlockedHosts(hosts)
+            lastAppliedHosts = hosts
         } catch {
+            lastAppliedHosts = nil
+            hasReconciled = false
             throw TollError.enforcementFailed(underlying: error)
         }
     }
@@ -505,8 +589,8 @@ public final class TollEngine {
         try store.save(data)
     }
 
-    private static func isBasicValidHost(_ host: String) -> Bool {
-        guard !host.isEmpty, host.count <= 253, host.contains(".") else {
+    private static func isValidHost(_ host: String) -> Bool {
+        guard !host.isEmpty, host.count <= 253 else {
             return false
         }
         for scalar in host.unicodeScalars {
@@ -514,7 +598,26 @@ public final class TollEngine {
             let valid = (97...122).contains(v) || (48...57).contains(v) || v == 45 || v == 46
             if !valid { return false }
         }
-        return !host.hasPrefix(".") && !host.hasSuffix(".") && !host.contains("..")
+        guard !host.hasPrefix("."), !host.hasSuffix("."), !host.contains("..") else {
+            return false
+        }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2 else {
+            return false
+        }
+        for label in labels {
+            guard !label.isEmpty, label.count <= 63, !label.hasPrefix("-"), !label.hasSuffix("-") else {
+                return false
+            }
+        }
+        guard let tld = labels.last else {
+            return false
+        }
+        let tldString = String(tld)
+        if reservedTLDs.contains(tldString) || tld.allSatisfy(\.isNumber) {
+            return false
+        }
+        return true
     }
 
     private static func currentPeriodKey(
@@ -569,6 +672,11 @@ public final class TollEngine {
         calendar: Calendar
     ) -> Bool {
         guard unlock.rewardID == reward.id else {
+            return false
+        }
+
+        let expectedPeriod = currentPeriodKey(for: reward.condition, at: unlock.startedAt, calendar: calendar)
+        guard unlock.periodKey == expectedPeriod else {
             return false
         }
 
