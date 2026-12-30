@@ -71,7 +71,11 @@ public final class TollEngine {
         case .notFound:
             let fresh = TollState()
             let hosts = fallbackBlockedHosts
-            try enforce(hosts)
+            if !hosts.isEmpty {
+                try enforce(hosts)
+            } else {
+                lastAppliedHosts = nil
+            }
             state = fresh
             hasReconciled = true
             return hosts
@@ -376,6 +380,7 @@ public final class TollEngine {
 
     private func commitAndEnforce(_ candidate: TollState, at now: Date) throws {
         let previousState = state
+        let previousAppliedHosts = lastAppliedHosts
         let targetHosts = Self.evaluateBlockedHosts(in: candidate, at: now, calendar: calendar)
 
         try persistState(candidate)
@@ -397,11 +402,13 @@ public final class TollEngine {
 
                 let revertHosts = Self.evaluateBlockedHosts(in: previousState, at: now, calendar: calendar)
                 var revertError: Error?
-                do {
-                    try hostBlocker.applyBlockedHosts(revertHosts)
-                    lastAppliedHosts = revertHosts
-                } catch {
-                    revertError = error
+                if !(previousAppliedHosts == nil && revertHosts.isEmpty) {
+                    do {
+                        try hostBlocker.applyBlockedHosts(revertHosts)
+                        lastAppliedHosts = revertHosts
+                    } catch {
+                        revertError = error
+                    }
                 }
 
                 if persistError != nil || revertError != nil {

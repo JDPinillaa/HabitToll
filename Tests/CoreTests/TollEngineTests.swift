@@ -777,6 +777,13 @@ final class TollEngineTests: XCTestCase {
             }
         }
     }
+
+    func testFreshReconcileWithEmptyFallbackDoesNotIssueBlindUnblock() throws {
+        let engine = makeEngine()
+        let blocked = try engine.reconcile()
+        XCTAssertEqual(blocked, [])
+        XCTAssertEqual(blocker.appliedHostSets, [])
+    }
 }
 
 private enum V2TestError: Error {
