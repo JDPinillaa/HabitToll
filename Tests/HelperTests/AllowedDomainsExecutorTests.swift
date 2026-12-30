@@ -16,8 +16,8 @@ final class AllowedDomainsExecutorTests: XCTestCase {
         ])
 
         XCTAssertThrowsError(try guardExecutor.execute(.block(domains: ["apple.com"]))) { error in
-            guard case BlockerError.invalidDomain(let domain) = error else {
-                XCTFail("Expected invalidDomain for disallowed domain, got \(error)")
+            guard case BlockerError.protectedSystemDomain(let domain) = error else {
+                XCTFail("Expected protectedSystemDomain for apple.com, got \(error)")
                 return
             }
             XCTAssertEqual(domain, "apple.com")

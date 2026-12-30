@@ -718,6 +718,65 @@ final class TollEngineTests: XCTestCase {
             minute: minute
         ).date!
     }
+
+    func testAddRewardRejectsProtectedSystemDomains() throws {
+        let engine = makeEngine()
+        let study = HabitItem(title: "Estudiar")
+        try engine.addHabit(study)
+
+        let protectedHosts = [
+            "apple.com",
+            "swscan.apple.com",
+            "icloud.com",
+            "digicert.com",
+            "router.home.arpa",
+            "localhost.localdomain",
+            "app.internal"
+        ]
+
+        for host in protectedHosts {
+            let reward = Reward(
+                title: "Protected",
+                host: host,
+                condition: .daily(requiredHabitIDs: [study.id]),
+                grant: .timed(duration: 20 * 60),
+                commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(7 * 24 * 3600))
+            )
+            XCTAssertThrowsError(try engine.addReward(reward), "Expected rejection for \(host)") { error in
+                guard case TollError.protectedSystemDomain = error else {
+                    XCTFail("Expected protectedSystemDomain for \(host), got \(error)")
+                    return
+                }
+            }
+        }
+    }
+
+    func testUpdateRewardRejectsProtectedSystemDomains() throws {
+        let engine = makeEngine()
+        let study = HabitItem(title: "Estudiar")
+        try engine.addHabit(study)
+        let commitEnd = clock.now().addingTimeInterval(7 * 24 * 3600)
+        let reward = Reward(
+            title: "Instagram",
+            host: "instagram.com",
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: clock.now(), endsAt: commitEnd)
+        )
+        try engine.addReward(reward)
+
+        clock.set(commitEnd.addingTimeInterval(60))
+        var updated = reward
+        updated.host = "apple.com"
+        updated.commitment = Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(7 * 24 * 3600))
+
+        XCTAssertThrowsError(try engine.updateReward(updated)) { error in
+            guard case TollError.protectedSystemDomain = error else {
+                XCTFail("Expected protectedSystemDomain, got \(error)")
+                return
+            }
+        }
+    }
 }
 
 private enum V2TestError: Error {
