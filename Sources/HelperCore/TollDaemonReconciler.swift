@@ -74,7 +74,7 @@ public final class TollDaemonReconciler {
                 let stateCommitted = Set(
                     tollState.rewards
                         .filter { $0.commitment.isActive(at: now) }
-                        .map(\.host)
+                        .flatMap(\.hosts)
                 )
                 let failClosedHosts = validHosts(
                     from: lastKnownCommittedHosts

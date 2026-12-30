@@ -302,20 +302,11 @@ public final class TollEngine {
             throw TollError.invalidRewardTitle
         }
 
-        let normalizedHost = reward.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard isValidHost(normalizedHost) else {
-            throw TollError.invalidRewardHost(reward.host)
-        }
-        guard !SystemDomainPolicy().isProtected(normalizedHost) else {
-            throw TollError.protectedSystemDomain(reward.host)
-        }
-
-        let duplicateHost = existingRewards.contains {
-            $0.id != reward.id && $0.host.lowercased() == normalizedHost
-        }
-        guard !duplicateHost else {
-            throw TollError.duplicateRewardHost(normalizedHost)
-        }
+        let normalizedHosts = try Self.normalizeAndValidateHosts(
+            reward.hosts,
+            existingRewards: existingRewards,
+            existingID: reward.id
+        )
 
         try validateCondition(reward.condition, against: Set(habits.map(\.id)))
 
@@ -335,7 +326,7 @@ public final class TollEngine {
 
         var normalized = reward
         normalized.title = trimmedTitle
-        normalized.host = normalizedHost
+        normalized.hosts = normalizedHosts
         return normalized
     }
 
@@ -412,7 +403,7 @@ public final class TollEngine {
         var hosts = Set<String>()
         for reward in state.rewards {
             if evaluateRewardStatus(for: reward, in: state, at: now, calendar: calendar) == .blocked {
-                hosts.insert(reward.host)
+                hosts.formUnion(reward.hosts)
             }
         }
         return hosts
@@ -539,20 +530,11 @@ public final class TollEngine {
             throw TollError.invalidRewardTitle
         }
 
-        let normalizedHost = reward.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard Self.isValidHost(normalizedHost) else {
-            throw TollError.invalidRewardHost(reward.host)
-        }
-        guard !SystemDomainPolicy().isProtected(normalizedHost) else {
-            throw TollError.protectedSystemDomain(reward.host)
-        }
-
-        let duplicateHost = state.rewards.contains {
-            $0.id != existingID && $0.host == normalizedHost
-        }
-        guard !duplicateHost else {
-            throw TollError.duplicateRewardHost(normalizedHost)
-        }
+        let normalizedHosts = try Self.normalizeAndValidateHosts(
+            reward.hosts,
+            existingRewards: state.rewards,
+            existingID: existingID
+        )
 
         try validateCondition(reward.condition)
 
@@ -572,8 +554,47 @@ public final class TollEngine {
 
         var normalized = reward
         normalized.title = trimmedTitle
-        normalized.host = normalizedHost
+        normalized.hosts = normalizedHosts
         return normalized
+    }
+
+    private static func normalizeAndValidateHosts(
+        _ rawHosts: [String],
+        existingRewards: [Reward],
+        existingID: UUID?
+    ) throws -> [String] {
+        guard !rawHosts.isEmpty else {
+            throw TollError.invalidRewardHost("")
+        }
+
+        let policy = SystemDomainPolicy()
+        var normalizedHosts: [String] = []
+        normalizedHosts.reserveCapacity(rawHosts.count)
+        var seen = Set<String>()
+
+        for rawHost in rawHosts {
+            let normalizedHost = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard isValidHost(normalizedHost) else {
+                throw TollError.invalidRewardHost(rawHost)
+            }
+            guard !policy.isProtected(normalizedHost) else {
+                throw TollError.protectedSystemDomain(rawHost)
+            }
+            guard seen.insert(normalizedHost).inserted else {
+                throw TollError.duplicateRewardHost(normalizedHost)
+            }
+            let duplicateHost = existingRewards.contains { reward in
+                reward.id != existingID && reward.hosts.contains { existingHost in
+                    existingHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedHost
+                }
+            }
+            guard !duplicateHost else {
+                throw TollError.duplicateRewardHost(normalizedHost)
+            }
+            normalizedHosts.append(normalizedHost)
+        }
+
+        return normalizedHosts
     }
 
     private func validateCondition(_ condition: UnlockCondition) throws {
@@ -724,7 +745,7 @@ public final class TollEngine {
 
         let instagram = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [coldShower.id, gym.id, study.id]),
             grant: .timed(duration: HabitTollConfiguration.defaultUnlockDuration),
             commitment: Commitment(startedAt: now, endsAt: now.addingTimeInterval(24 * 3600))

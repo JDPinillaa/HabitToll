@@ -49,14 +49,14 @@ final class TollDaemonReconcilerTests: XCTestCase {
 
         let igReward = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: now, endsAt: commitEnd)
         )
         let ytReward = Reward(
             title: "YouTube",
-            host: "youtube.com",
+            hosts: ["youtube.com"],
             condition: .daily(requiredHabitIDs: [gym.id]),
             grant: .restOfDay,
             commitment: Commitment(startedAt: now, endsAt: commitEnd)
@@ -130,7 +130,7 @@ final class TollDaemonReconcilerTests: XCTestCase {
         let today = CalendarDay(date: now, calendar: calendar)
         let reward = Reward(
             title: "YouTube",
-            host: "youtube.com",
+            hosts: ["youtube.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: now, endsAt: now.addingTimeInterval(30 * 24 * 3600))
@@ -173,14 +173,14 @@ final class TollDaemonReconcilerTests: XCTestCase {
         let end = now.addingTimeInterval(30 * 24 * 3600)
         let badReward = Reward(
             title: "Bad",
-            host: "apple.com",
+            hosts: ["apple.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: now, endsAt: end)
         )
         let goodReward = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: now, endsAt: end)
@@ -233,7 +233,7 @@ final class TollDaemonReconcilerTests: XCTestCase {
         let today = CalendarDay(date: now, calendar: calendar)
         let reward = Reward(
             title: "YouTube",
-            host: "youtube.com",
+            hosts: ["youtube.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .restOfDay,
             commitment: Commitment(startedAt: now, endsAt: now.addingTimeInterval(30 * 24 * 3600))
@@ -311,7 +311,7 @@ final class TollDaemonReconcilerTests: XCTestCase {
         let today = CalendarDay(date: now, calendar: calendar)
         let reward = Reward(
             title: "YouTube",
-            host: "youtube.com",
+            hosts: ["youtube.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: now, endsAt: now.addingTimeInterval(30 * 24 * 3600))
@@ -377,7 +377,7 @@ final class TollDaemonReconcilerTests: XCTestCase {
         let today = CalendarDay(date: now, calendar: calendar)
         let reward = Reward(
             title: "Reddit",
-            host: "reddit.com",
+            hosts: ["reddit.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: now, endsAt: now.addingTimeInterval(30 * 24 * 3600))
@@ -447,7 +447,7 @@ final class TollDaemonReconcilerTests: XCTestCase {
         let commitEnd = now.addingTimeInterval(7 * 24 * 3600)
         let reward = Reward(
             title: "YouTube",
-            host: "youtube.com",
+            hosts: ["youtube.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: now, endsAt: commitEnd)
@@ -519,7 +519,7 @@ final class TollDaemonReconcilerTests: XCTestCase {
         let now = clock.now()
         let reward = Reward(
             title: "YouTube",
-            host: "youtube.com",
+            hosts: ["youtube.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: now, endsAt: now.addingTimeInterval(30 * 24 * 3600))
@@ -573,7 +573,7 @@ final class TollDaemonReconcilerTests: XCTestCase {
         let today = CalendarDay(date: now, calendar: calendar)
         let reward = Reward(
             title: "YouTube",
-            host: "youtube.com",
+            hosts: ["youtube.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: now, endsAt: now.addingTimeInterval(30 * 24 * 3600))

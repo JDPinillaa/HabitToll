@@ -46,6 +46,10 @@ struct RewardEditorSheet: View {
     @State private var commitmentDays: Int
     @State private var localValidationError: String?
 
+    private var preservedHosts: [String] {
+        existingReward.map { Array($0.hosts.dropFirst()) } ?? []
+    }
+
     init(
         viewModel: TollViewModel,
         existingReward: Reward?,
@@ -62,7 +66,7 @@ struct RewardEditorSheet: View {
 
         if let existing = existingReward {
             _title = State(initialValue: existing.title)
-            _host = State(initialValue: existing.host)
+            _host = State(initialValue: existing.hosts.first ?? "")
             switch existing.condition {
             case .daily(let ids):
                 _conditionMode = State(initialValue: .daily)
@@ -355,7 +359,7 @@ struct RewardEditorSheet: View {
             let draft = Reward(
                 id: existingReward?.id ?? UUID(),
                 title: title,
-                host: host,
+                hosts: [host] + preservedHosts,
                 condition: condition,
                 grant: grant,
                 commitment: Commitment(
@@ -383,7 +387,7 @@ struct RewardEditorSheet: View {
             if var updated = existingReward {
                 let now = viewModel.currentDate
                 updated.title = title
-                updated.host = host
+                updated.hosts = [host] + preservedHosts
                 updated.condition = condition
                 updated.grant = grant
                 updated.commitment = Commitment(
@@ -478,7 +482,7 @@ struct RenewCommitmentSheet: View {
             Text("Renovar compromiso")
                 .font(.title3.weight(.bold))
 
-            Text("Extiende el compromiso de \"\(reward.title)\" (\(reward.host)). Mientras siga vigente no podrás borrar ni debilitar esta recompensa.")
+            Text("Extiende el compromiso de \"\(reward.title)\" (\(reward.hosts.joined(separator: ", "))). Mientras siga vigente no podrás borrar ni debilitar esta recompensa.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

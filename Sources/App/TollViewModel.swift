@@ -215,7 +215,7 @@ public final class TollViewModel: ObservableObject {
         let endsAt = now.addingTimeInterval(TimeInterval(commitmentDays) * 24 * 3600)
         let reward = Reward(
             title: title,
-            host: host,
+            hosts: [host],
             condition: condition,
             grant: grant,
             commitment: Commitment(startedAt: now, endsAt: endsAt)

@@ -194,19 +194,21 @@ enum CommittedHostsLedgerMerger {
         var currentEndByHost: [String: Date] = [:]
 
         for reward in rewards {
-            guard let host = try? validator.validate(reward.host) else {
-                continue
-            }
-            if let existing = currentEndByHost[host] {
-                currentEndByHost[host] = max(existing, reward.commitment.endsAt)
-            } else {
-                currentEndByHost[host] = reward.commitment.endsAt
-            }
-            if reward.commitment.isActive(at: now) {
-                if let existing = maxEndByHost[host] {
-                    maxEndByHost[host] = max(existing, reward.commitment.endsAt)
+            for rawHost in reward.hosts {
+                guard let host = try? validator.validate(rawHost) else {
+                    continue
+                }
+                if let existing = currentEndByHost[host] {
+                    currentEndByHost[host] = max(existing, reward.commitment.endsAt)
                 } else {
-                    maxEndByHost[host] = reward.commitment.endsAt
+                    currentEndByHost[host] = reward.commitment.endsAt
+                }
+                if reward.commitment.isActive(at: now) {
+                    if let existing = maxEndByHost[host] {
+                        maxEndByHost[host] = max(existing, reward.commitment.endsAt)
+                    } else {
+                        maxEndByHost[host] = reward.commitment.endsAt
+                    }
                 }
             }
         }

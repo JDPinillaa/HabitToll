@@ -297,7 +297,7 @@ private struct RewardCardView: View {
                     HStack(spacing: 8) {
                         Text(reward.title)
                             .font(.headline)
-                        Text(reward.host)
+                        Text(reward.hosts.joined(separator: ", "))
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 6)

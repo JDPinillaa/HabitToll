@@ -68,14 +68,14 @@ final class DynamicHostsBlockerTests: XCTestCase {
         let end = clock.now().addingTimeInterval(30 * 24 * 3600)
         try engine.addReward(Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: clock.now(), endsAt: end)
         ))
         try engine.addReward(Reward(
             title: "YouTube",
-            host: "youtube.com",
+            hosts: ["youtube.com"],
             condition: .daily(requiredHabitIDs: [gym.id]),
             grant: .restOfDay,
             commitment: Commitment(startedAt: clock.now(), endsAt: end)

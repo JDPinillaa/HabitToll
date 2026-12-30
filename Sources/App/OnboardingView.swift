@@ -267,7 +267,7 @@ struct OnboardingView: View {
                         HStack {
                             Text(reward.title)
                                 .font(.headline)
-                            Text(reward.host)
+                            Text(reward.hosts.joined(separator: ", "))
                                 .font(.caption.monospaced())
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)

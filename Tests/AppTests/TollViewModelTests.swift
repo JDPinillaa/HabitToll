@@ -285,7 +285,7 @@ final class TollViewModelTests: XCTestCase {
         let study = HabitItem(title: "Estudiar 1 hora", symbolName: "book.fill")
         let reward = Reward(
             title: "YouTube",
-            host: "youtube.com",
+            hosts: ["youtube.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .restOfDay,
             commitment: Commitment(

@@ -44,7 +44,7 @@ final class TollEngineTests: XCTestCase {
         // Weekly > 7 days rejected
         let impossibleWeekly = Reward(
             title: "YouTube",
-            host: "youtube.com",
+            hosts: ["youtube.com"],
             condition: .periodic(period: .weekly, targets: [HabitTarget(habitID: study.id, requiredDays: 8)]),
             grant: .restOfDay,
             commitment: Commitment(startedAt: clock.now(), endsAt: threeMonthsLater)
@@ -59,7 +59,7 @@ final class TollEngineTests: XCTestCase {
         // Monthly > 28 days rejected
         let impossibleMonthly = Reward(
             title: "YouTube",
-            host: "youtube.com",
+            hosts: ["youtube.com"],
             condition: .periodic(period: .monthly, targets: [HabitTarget(habitID: study.id, requiredDays: 29)]),
             grant: .restOfDay,
             commitment: Commitment(startedAt: clock.now(), endsAt: threeMonthsLater)
@@ -69,7 +69,7 @@ final class TollEngineTests: XCTestCase {
         // Valid reward added & immediately blocks host
         let instagram = Reward(
             title: "Instagram",
-            host: "Instagram.COM",
+            hosts: ["Instagram.COM"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: clock.now(), endsAt: threeMonthsLater)
@@ -80,7 +80,7 @@ final class TollEngineTests: XCTestCase {
         // Duplicate host rejected
         let duplicate = Reward(
             title: "IG 2",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .restOfDay,
             commitment: Commitment(startedAt: clock.now(), endsAt: threeMonthsLater)
@@ -105,7 +105,7 @@ final class TollEngineTests: XCTestCase {
 
         let reward = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id, gym.id]),
             grant: .timed(duration: 15 * 60),
             commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
@@ -141,7 +141,7 @@ final class TollEngineTests: XCTestCase {
 
         let reward = Reward(
             title: "YouTube",
-            host: "youtube.com",
+            hosts: ["youtube.com"],
             condition: .daily(requiredHabitIDs: [shower.id]),
             grant: .restOfDay,
             commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
@@ -185,7 +185,7 @@ final class TollEngineTests: XCTestCase {
 
         let reward = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: Set(habits.map(\.id))),
             grant: .restOfDay,
             commitment: Commitment(
@@ -216,7 +216,7 @@ final class TollEngineTests: XCTestCase {
         let today = CalendarDay(date: clock.now(), calendar: calendar)
         let existing = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .restOfDay,
             commitment: Commitment(
@@ -238,7 +238,7 @@ final class TollEngineTests: XCTestCase {
 
         let newReward = Reward(
             title: "YouTube",
-            host: "youtube.com",
+            hosts: ["youtube.com"],
             condition: .daily(requiredHabitIDs: [gym.id]),
             grant: .restOfDay,
             commitment: Commitment(
@@ -264,7 +264,7 @@ final class TollEngineTests: XCTestCase {
 
         let reward = Reward(
             title: "Gaming",
-            host: "twitch.tv",
+            hosts: ["twitch.tv"],
             condition: .periodic(
                 period: .monthly,
                 targets: [
@@ -322,7 +322,7 @@ final class TollEngineTests: XCTestCase {
 
         let reward = Reward(
             title: "Reddit",
-            host: "reddit.com",
+            hosts: ["reddit.com"],
             condition: .periodic(period: .weekly, targets: [HabitTarget(habitID: gym.id, requiredDays: 2)]),
             grant: .restOfDay,
             commitment: Commitment(startedAt: clock.now(), endsAt: makeDate(year: 2026, month: 4, day: 1, hour: 0, minute: 0))
@@ -356,14 +356,14 @@ final class TollEngineTests: XCTestCase {
         let endCommitment = clock.now().addingTimeInterval(90 * 24 * 3600)
         let igReward = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [shower.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: clock.now(), endsAt: endCommitment)
         )
         let ytReward = Reward(
             title: "YouTube",
-            host: "youtube.com",
+            hosts: ["youtube.com"],
             condition: .daily(requiredHabitIDs: [shower.id, study.id]),
             grant: .restOfDay,
             commitment: Commitment(startedAt: clock.now(), endsAt: endCommitment)
@@ -396,7 +396,7 @@ final class TollEngineTests: XCTestCase {
         let initialEnd = clock.now().addingTimeInterval(30 * 24 * 3600)
         let reward = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: clock.now(), endsAt: initialEnd)
@@ -471,7 +471,7 @@ final class TollEngineTests: XCTestCase {
 
         let reward = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
@@ -508,7 +508,7 @@ final class TollEngineTests: XCTestCase {
         try engine.addHabit(study)
         let reward = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
@@ -571,7 +571,7 @@ final class TollEngineTests: XCTestCase {
         try engine.addHabit(study)
         let reward = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
@@ -607,7 +607,7 @@ final class TollEngineTests: XCTestCase {
         try engine.addHabit(read)
         let reward = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
@@ -633,7 +633,7 @@ final class TollEngineTests: XCTestCase {
         let commitmentEnd = clock.now().addingTimeInterval(7 * 24 * 3600)
         let reward = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: clock.now(), endsAt: commitmentEnd)
@@ -657,7 +657,7 @@ final class TollEngineTests: XCTestCase {
         try engine.addHabit(read)
         let reward = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
@@ -689,7 +689,7 @@ final class TollEngineTests: XCTestCase {
         try engine.addHabit(study)
         let reward = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
@@ -714,7 +714,7 @@ final class TollEngineTests: XCTestCase {
         let initialEnd = clock.now().addingTimeInterval(7 * 24 * 3600)
         let reward = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: clock.now(), endsAt: initialEnd)
@@ -746,7 +746,7 @@ final class TollEngineTests: XCTestCase {
         for badHost in ["127.0.0.1", "mybox.local", "-bad.com", "bad-.com", "foo.localhost"] {
             let badReward = Reward(
                 title: "Bad",
-                host: badHost,
+                hosts: [badHost],
                 condition: .daily(requiredHabitIDs: [study.id]),
                 grant: .timed(duration: 20 * 60),
                 commitment: Commitment(startedAt: clock.now(), endsAt: end)
@@ -757,7 +757,7 @@ final class TollEngineTests: XCTestCase {
         // Complete study on Jan 5, then tamper JSON on Jan 6 pairing Jan 6 startedAt with Jan 5 periodKey
         let reward = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: clock.now(), endsAt: end)
@@ -779,6 +779,164 @@ final class TollEngineTests: XCTestCase {
         let restarted = makeEngine()
         XCTAssertEqual(try restarted.reconcile(), ["instagram.com"])
         XCTAssertEqual(restarted.progress(for: reward.id)?.status, .blocked)
+    }
+
+    func testRewardDecodesLegacyHostAndReencodesOnlyHosts() throws {
+        let rewardID = UUID()
+        let legacy = LegacyRewardPayload(
+            id: rewardID,
+            title: "Instagram",
+            host: "instagram.com",
+            condition: .daily(requiredHabitIDs: [UUID()]),
+            grant: .timed(duration: 1200),
+            commitment: Commitment(
+                startedAt: clock.now(),
+                endsAt: clock.now().addingTimeInterval(3600)
+            )
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        let legacyData = try encoder.encode(legacy)
+        let legacyJSON = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: legacyData) as? [String: Any]
+        )
+        XCTAssertEqual(legacyJSON["host"] as? String, "instagram.com")
+        XCTAssertNil(legacyJSON["hosts"])
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        let decoded = try decoder.decode(Reward.self, from: legacyData)
+        XCTAssertEqual(decoded.id, rewardID)
+        XCTAssertEqual(decoded.hosts, ["instagram.com"])
+
+        let reencodedData = try encoder.encode(decoded)
+        let reencodedJSON = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: reencodedData) as? [String: Any]
+        )
+        XCTAssertEqual(reencodedJSON["hosts"] as? [String], ["instagram.com"])
+        XCTAssertNil(reencodedJSON["host"])
+    }
+
+    func testMultiHostRewardSharesConditionUnlockAndRelockAcrossAllHosts() throws {
+        let engine = makeEngine()
+        let study = HabitItem(title: "Estudiar")
+        let gym = HabitItem(title: "Gimnasio")
+        try engine.addHabit(study)
+        try engine.addHabit(gym)
+
+        let reward = Reward(
+            title: "Distracciones",
+            hosts: [" Instagram.COM ", "YouTube.com"],
+            condition: .daily(requiredHabitIDs: [study.id, gym.id]),
+            grant: .timed(duration: 15 * 60),
+            commitment: Commitment(
+                startedAt: clock.now(),
+                endsAt: clock.now().addingTimeInterval(30 * 24 * 3600)
+            )
+        )
+        try engine.addReward(reward)
+
+        XCTAssertEqual(engine.state.rewards.first?.hosts, ["instagram.com", "youtube.com"])
+        XCTAssertEqual(engine.blockedHosts, ["instagram.com", "youtube.com"])
+        XCTAssertEqual(blocker.appliedHostSets.last, ["instagram.com", "youtube.com"])
+        blocker.reset()
+
+        let afterFirstHabit = try engine.setHabitCompleted(study.id, completed: true)
+        XCTAssertEqual(afterFirstHabit, ["instagram.com", "youtube.com"])
+        XCTAssertEqual(engine.progress(for: reward.id)?.status, .blocked)
+        XCTAssertEqual(blocker.appliedHostSets, [])
+
+        let unlockStart = clock.now()
+        let afterSecondHabit = try engine.setHabitCompleted(gym.id, completed: true)
+        XCTAssertEqual(afterSecondHabit, [])
+        XCTAssertEqual(blocker.appliedHostSets, [[]])
+        XCTAssertEqual(
+            engine.progress(for: reward.id)?.status,
+            .unlocked(endTime: unlockStart.addingTimeInterval(15 * 60), remaining: 15 * 60)
+        )
+        XCTAssertEqual(engine.state.usedUnlockPeriodsByReward[reward.id]?.count, 1)
+
+        clock.advance(by: 15 * 60)
+        let afterExpiry = try engine.reconcile()
+        XCTAssertEqual(afterExpiry, ["instagram.com", "youtube.com"])
+        XCTAssertEqual(engine.progress(for: reward.id)?.status, .blocked)
+        XCTAssertEqual(engine.progress(for: reward.id)?.unlockUsedInCurrentPeriod, true)
+    }
+
+    func testInvalidDuplicateProtectedAndEmptyHostsRejectAtomically() throws {
+        let engine = makeEngine()
+        let study = HabitItem(title: "Estudiar")
+        try engine.addHabit(study)
+
+        let commitEnd = clock.now().addingTimeInterval(30 * 24 * 3600)
+        let existing = Reward(
+            title: "Instagram",
+            hosts: ["instagram.com"],
+            condition: .daily(requiredHabitIDs: [study.id]),
+            grant: .timed(duration: 20 * 60),
+            commitment: Commitment(startedAt: clock.now(), endsAt: commitEnd)
+        )
+        try engine.addReward(existing)
+        let stateBefore = engine.state
+        let dataBefore = store.data
+        blocker.reset()
+
+        func makeReward(_ hosts: [String], id: UUID = UUID(), title: String = "Nueva") -> Reward {
+            Reward(
+                id: id,
+                title: title,
+                hosts: hosts,
+                condition: .daily(requiredHabitIDs: [study.id]),
+                grant: .timed(duration: 20 * 60),
+                commitment: Commitment(startedAt: clock.now(), endsAt: commitEnd)
+            )
+        }
+
+        let cases: [(hosts: [String], check: (TollError) -> Bool, label: String)] = [
+            ([], { if case .invalidRewardHost = $0 { return true }; return false }, "empty array"),
+            (["youtube.com", "   "], { if case .invalidRewardHost = $0 { return true }; return false }, "empty host"),
+            (["youtube.com", "bad_host.com"], { if case .invalidRewardHost = $0 { return true }; return false }, "invalid host"),
+            (["youtube.com", "apple.com"], { if case .protectedSystemDomain = $0 { return true }; return false }, "protected host"),
+            (["youtube.com", " YouTube.com "], { if case .duplicateRewardHost = $0 { return true }; return false }, "intra duplicate"),
+            (["youtube.com", "Instagram.com"], { if case .duplicateRewardHost = $0 { return true }; return false }, "cross duplicate")
+        ]
+
+        for testCase in cases {
+            XCTAssertThrowsError(try engine.addReward(makeReward(testCase.hosts)), testCase.label) { error in
+                guard let tollError = error as? TollError else {
+                    XCTFail("Expected TollError for \(testCase.label), got \(error)")
+                    return
+                }
+                XCTAssertTrue(testCase.check(tollError), "Unexpected error for \(testCase.label): \(tollError)")
+            }
+            XCTAssertEqual(engine.state, stateBefore, "State mutated after \(testCase.label)")
+            XCTAssertEqual(store.data, dataBefore, "Store mutated after \(testCase.label)")
+            XCTAssertEqual(blocker.appliedHostSets, [], "Blocker touched after \(testCase.label)")
+        }
+
+        // Update path must also reject atomically once commitment expires.
+        clock.set(commitEnd.addingTimeInterval(60))
+        _ = try engine.reconcile()
+        let expiredStateBefore = engine.state
+        let expiredDataBefore = store.data
+        blocker.reset()
+
+        var invalidUpdate = existing
+        invalidUpdate.hosts = ["youtube.com", "apple.com"]
+        invalidUpdate.commitment = Commitment(
+            startedAt: clock.now(),
+            endsAt: clock.now().addingTimeInterval(30 * 24 * 3600)
+        )
+        XCTAssertThrowsError(try engine.updateReward(invalidUpdate)) { error in
+            guard case TollError.protectedSystemDomain = error else {
+                XCTFail("Expected protectedSystemDomain, got \(error)")
+                return
+            }
+        }
+        XCTAssertEqual(engine.state, expiredStateBefore)
+        XCTAssertEqual(store.data, expiredDataBefore)
+        XCTAssertEqual(engine.state.rewards.first?.hosts, ["instagram.com"])
+        XCTAssertEqual(blocker.appliedHostSets, [])
     }
 
     // MARK: - Helpers
@@ -822,7 +980,7 @@ final class TollEngineTests: XCTestCase {
         for host in protectedHosts {
             let reward = Reward(
                 title: "Protected",
-                host: host,
+                hosts: [host],
                 condition: .daily(requiredHabitIDs: [study.id]),
                 grant: .timed(duration: 20 * 60),
                 commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(7 * 24 * 3600))
@@ -843,7 +1001,7 @@ final class TollEngineTests: XCTestCase {
         let commitEnd = clock.now().addingTimeInterval(7 * 24 * 3600)
         let reward = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: clock.now(), endsAt: commitEnd)
@@ -852,7 +1010,7 @@ final class TollEngineTests: XCTestCase {
 
         clock.set(commitEnd.addingTimeInterval(60))
         var updated = reward
-        updated.host = "apple.com"
+        updated.hosts = ["apple.com"]
         updated.commitment = Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(7 * 24 * 3600))
 
         XCTAssertThrowsError(try engine.updateReward(updated)) { error in
@@ -887,11 +1045,11 @@ final class TollEngineTests: XCTestCase {
         XCTAssertEqual(blocker.appliedHostSets, [["instagram.com"]])
         XCTAssertTrue(engine.state.hasCompletedOnboarding)
         XCTAssertEqual(engine.state.habits.count, 3)
-        XCTAssertEqual(engine.state.rewards.map(\.host), ["instagram.com"])
+        XCTAssertEqual(engine.state.rewards.map(\.hosts), [["instagram.com"]])
 
         // Persisted state is now valid v2 TollState
         let decoded = try TollStateCodec().decode(try XCTUnwrap(store.data))
-        XCTAssertEqual(decoded.rewards.map(\.host), ["instagram.com"])
+        XCTAssertEqual(decoded.rewards.map(\.hosts), [["instagram.com"]])
     }
 
     func testMigratesLegacyV1ActiveUnlockPreservingRemainingWindow() throws {
@@ -925,7 +1083,7 @@ final class TollEngineTests: XCTestCase {
         let study = HabitItem(title: "Estudiar 1 hora")
         let reward = Reward(
             title: "YouTube",
-            host: "youtube.com",
+            hosts: ["youtube.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .restOfDay,
             commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
@@ -934,7 +1092,7 @@ final class TollEngineTests: XCTestCase {
         // Protected domain in batch must fail without persisting or touching blocker
         let badReward = Reward(
             title: "Apple",
-            host: "apple.com",
+            hosts: ["apple.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .restOfDay,
             commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
@@ -953,7 +1111,7 @@ final class TollEngineTests: XCTestCase {
         try engine.completeOnboarding(habits: [study], rewards: [reward])
         XCTAssertTrue(engine.state.hasCompletedOnboarding)
         XCTAssertEqual(engine.state.habits.count, 1)
-        XCTAssertEqual(engine.state.rewards.map(\.host), ["youtube.com"])
+        XCTAssertEqual(engine.state.rewards.map(\.hosts), [["youtube.com"]])
         XCTAssertEqual(blocker.appliedHostSets, [["youtube.com"]])
     }
 
@@ -965,7 +1123,7 @@ final class TollEngineTests: XCTestCase {
         let shortCommitEnd = clock.now().addingTimeInterval(60 * 60)
         let reward = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: clock.now(), endsAt: shortCommitEnd)
@@ -1001,7 +1159,7 @@ final class TollEngineTests: XCTestCase {
         try engine.addHabit(study)
         let reward = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(
@@ -1031,7 +1189,7 @@ final class TollEngineTests: XCTestCase {
         try engine.addHabit(study)
         let ig = Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(30 * 24 * 3600))
@@ -1044,7 +1202,7 @@ final class TollEngineTests: XCTestCase {
         let otherHabit = HabitItem(title: "Leer")
         let otherReward = Reward(
             title: "YouTube",
-            host: "youtube.com",
+            hosts: ["youtube.com"],
             condition: .daily(requiredHabitIDs: [otherHabit.id]),
             grant: .restOfDay,
             commitment: Commitment(startedAt: clock.now(), endsAt: clock.now().addingTimeInterval(7 * 24 * 3600))
@@ -1091,6 +1249,15 @@ final class TollEngineTests: XCTestCase {
         XCTAssertEqual(blocked, ["instagram.com"])
         XCTAssertTrue(engine.state.activeUnlocks.isEmpty)
     }
+}
+
+private struct LegacyRewardPayload: Codable {
+    let id: UUID
+    let title: String
+    let host: String
+    let condition: UnlockCondition
+    let grant: UnlockGrant
+    let commitment: Commitment
 }
 
 private enum V2TestError: Error {
