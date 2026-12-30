@@ -1,3 +1,4 @@
+import AppKit
 import Core
 import SwiftUI
 
@@ -19,6 +20,12 @@ struct ContentView: View {
 struct ErrorBannerView: View {
     @ObservedObject var viewModel: TollViewModel
     let message: String
+
+    @State private var copiedCommand: Bool = false
+
+    private var commands: AppBundleCommands {
+        AppBundleLocator.resolve()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -43,18 +50,28 @@ struct ErrorBannerView: View {
 
             if viewModel.isHelperUnavailable {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Desde la carpeta del repositorio:")
+                    Text(commands.installHelperContextLabel)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Text("sudo ./scripts/install-helper.sh")
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Color(nsColor: .textBackgroundColor))
-                        )
+                    HStack(spacing: 8) {
+                        Text(commands.installHelperCommand)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color(nsColor: .textBackgroundColor))
+                            )
+                        Button(copiedCommand ? "Copiado" : "Copiar") {
+                            let pasteboard = NSPasteboard.general
+                            pasteboard.clearContents()
+                            pasteboard.setString(commands.installHelperCommand, forType: .string)
+                            copiedCommand = true
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
                 }
             }
 

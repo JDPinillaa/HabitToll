@@ -501,6 +501,142 @@ final class TollViewModelTests: XCTestCase {
         XCTAssertEqual(blocker.calledOnMainThread, [false])
     }
 
+    func testAppBundleLocatorDetectsBundledScriptsVsRepositoryFallback() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ht-bundle-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // Plain non-bundle directory -> repo fallback
+        let repoCommands = AppBundleLocator.resolve(bundleURL: tempDir)
+        XCTAssertFalse(repoCommands.isRunningFromAppBundle)
+        XCTAssertEqual(repoCommands.installHelperCommand, "sudo ./scripts/install-helper.sh")
+        XCTAssertTrue(repoCommands.restoreFromBackupCommand.contains("./scripts/restore-hosts.sh --from-backup"))
+
+        // Simulated HabitToll.app bundle with embedded scripts
+        let appURL = tempDir.appendingPathComponent("HabitToll.app", isDirectory: true)
+        let scriptsDir = appURL
+            .appendingPathComponent("Contents/Resources/scripts", isDirectory: true)
+        try FileManager.default.createDirectory(at: scriptsDir, withIntermediateDirectories: true)
+        let installScript = scriptsDir.appendingPathComponent("install-helper.sh")
+        let restoreScript = scriptsDir.appendingPathComponent("restore-hosts.sh")
+        try Data("#!/bin/sh\n".utf8).write(to: installScript)
+        try Data("#!/bin/sh\n".utf8).write(to: restoreScript)
+
+        let bundledCommands = AppBundleLocator.resolve(bundleURL: appURL)
+        XCTAssertTrue(bundledCommands.isRunningFromAppBundle)
+        XCTAssertEqual(bundledCommands.installHelperCommand, "sudo '\(installScript.path)'")
+        XCTAssertTrue(bundledCommands.restoreFromBackupCommand.contains(restoreScript.path))
+        XCTAssertTrue(bundledCommands.restoreFromBackupCommand.contains("--from-backup"))
+
+        // AppErrorPresenter embeds bundled path instead of repo-relative path
+        let helperDownMsg = AppErrorPresenter.message(
+            for: HelperTransportError.socketFailed(operation: "connect", code: ENOENT),
+            commands: bundledCommands
+        )
+        XCTAssertTrue(helperDownMsg.contains(installScript.path))
+        XCTAssertFalse(helperDownMsg.contains("./scripts/install-helper.sh"))
+
+        let malformedMsg = AppErrorPresenter.message(
+            for: HelperTransportError.serverError(code: .malformedHosts, message: "Malformed"),
+            commands: bundledCommands
+        )
+        XCTAssertTrue(malformedMsg.contains(restoreScript.path))
+        XCTAssertTrue(malformedMsg.contains("--from-backup"))
+    }
+
+    func testMenuBarPresentationReflectsUnverifiedBlockedReadyAndShortestCountdown() {
+        let now = clock.now()
+        let unverified = MenuBarPresentation.summarize(
+            isVerified: false,
+            rewardProgress: [:]
+        )
+        XCTAssertEqual(unverified.symbolName, "exclamationmark.shield.fill")
+        XCTAssertNil(unverified.titleText)
+
+        let r1 = UUID()
+        let r2 = UUID()
+        let blocked = MenuBarPresentation.summarize(
+            isVerified: true,
+            rewardProgress: [
+                r1: RewardProgress(
+                    rewardID: r1,
+                    status: .blocked,
+                    unlockUsedInCurrentPeriod: false,
+                    isEligibleToUnlock: false,
+                    commitmentActive: true,
+                    habitCounts: [:],
+                    habitTargets: [:]
+                )
+            ]
+        )
+        XCTAssertEqual(blocked.symbolName, "lock.shield.fill")
+        XCTAssertNil(blocked.titleText)
+
+        let ready = MenuBarPresentation.summarize(
+            isVerified: true,
+            rewardProgress: [
+                r1: RewardProgress(
+                    rewardID: r1,
+                    status: .blocked,
+                    unlockUsedInCurrentPeriod: false,
+                    isEligibleToUnlock: true,
+                    commitmentActive: true,
+                    habitCounts: [:],
+                    habitTargets: [:]
+                )
+            ]
+        )
+        XCTAssertEqual(ready.symbolName, "checkmark.seal.fill")
+        XCTAssertEqual(ready.titleText, "1 lista")
+
+        let unlocked = MenuBarPresentation.summarize(
+            isVerified: true,
+            rewardProgress: [
+                r1: RewardProgress(
+                    rewardID: r1,
+                    status: .unlocked(endTime: now.addingTimeInterval(900), remaining: 900),
+                    unlockUsedInCurrentPeriod: true,
+                    isEligibleToUnlock: false,
+                    commitmentActive: true,
+                    habitCounts: [:],
+                    habitTargets: [:]
+                ),
+                r2: RewardProgress(
+                    rewardID: r2,
+                    status: .unlocked(endTime: now.addingTimeInterval(300), remaining: 300),
+                    unlockUsedInCurrentPeriod: true,
+                    isEligibleToUnlock: false,
+                    commitmentActive: true,
+                    habitCounts: [:],
+                    habitTargets: [:]
+                )
+            ]
+        )
+        XCTAssertEqual(unlocked.symbolName, "lock.open.fill")
+        XCTAssertEqual(unlocked.titleText, "05:00")
+    }
+
+    func testLaunchAtLoginControllerTogglesAndHandlesUnsupportedAndErrors() {
+        let unsupportedManager = FakeLaunchAtLoginManager(isSupported: false)
+        let unsupportedController = LaunchAtLoginController(manager: unsupportedManager)
+        XCTAssertFalse(unsupportedController.isSupported)
+        XCTAssertFalse(unsupportedController.isEnabled)
+
+        let manager = FakeLaunchAtLoginManager(isSupported: true)
+        let controller = LaunchAtLoginController(manager: manager)
+        XCTAssertTrue(controller.isSupported)
+        XCTAssertFalse(controller.isEnabled)
+
+        controller.setEnabled(true)
+        XCTAssertTrue(controller.isEnabled)
+        XCTAssertNil(controller.errorMessage)
+
+        manager.nextError = NSError(domain: "test", code: 1)
+        controller.setEnabled(false)
+        XCTAssertTrue(controller.isEnabled)
+        XCTAssertNotNil(controller.errorMessage)
+    }
+
     private func makeDate(year: Int, month: Int, day: Int, hour: Int, minute: Int) -> Date {
         DateComponents(
             calendar: calendar,
@@ -659,4 +795,22 @@ private actor GatedTollService: TollServiceProtocol {
     func completeOnboarding(habits: [HabitItem], rewards: [Reward]) async throws -> TollSnapshot { makeSnapshot() }
     func setHabitCompleted(_ habitID: UUID, completed: Bool) async throws -> TollSnapshot { makeSnapshot() }
     func unlockReward(id: UUID) async throws -> TollSnapshot { makeSnapshot() }
+}
+
+private final class FakeLaunchAtLoginManager: LaunchAtLoginManaging, @unchecked Sendable {
+    let isSupported: Bool
+    private(set) var isEnabled: Bool = false
+    var nextError: Error?
+
+    init(isSupported: Bool) {
+        self.isSupported = isSupported
+    }
+
+    func setEnabled(_ enabled: Bool) throws {
+        if let error = nextError {
+            nextError = nil
+            throw error
+        }
+        isEnabled = enabled
+    }
 }

@@ -284,21 +284,27 @@ public enum AppErrorPresenter {
         return operation == "connect" && (code == ENOENT || code == ECONNREFUSED || code == EACCES)
     }
 
-    public static func message(for error: Error) -> String {
+    public static func message(
+        for error: Error,
+        commands: AppBundleCommands = AppBundleLocator.resolve()
+    ) -> String {
         // Always surface critical rollback failure BEFORE generic helper-unavailable copy!
         if case .rollbackFailed = error as? TollError {
             if isHelperUnavailable(error) {
-                return "Error crítico: falló la actualización del bloqueo y el helper privilegiado dejó de responder, por lo que no se pudo confirmar la reversión en /etc/hosts. Verifica el helper desde la carpeta del repositorio (sudo ./scripts/install-helper.sh) y pulsa Reintentar."
+                return "Error crítico: falló la actualización del bloqueo y el helper privilegiado dejó de responder, por lo que no se pudo confirmar la reversión en /etc/hosts. Verifica el helper (\(commands.installHelperCommand)) y pulsa Reintentar."
             }
             return "Error crítico: falló la actualización del bloqueo y no se pudo confirmar la reversión en /etc/hosts. Pulsa Reintentar para sincronizar con el helper privilegiado."
         }
 
         if isHelperUnavailable(error) {
             let root = unwrapUnderlyingError(error)
+            let locationHint = commands.isRunningFromAppBundle
+                ? "Ejecuta en Terminal"
+                : "Desde la carpeta del repositorio, ejecuta"
             if case let HelperTransportError.socketFailed(_, code) = root, code == EACCES {
-                return "No hay permisos para conectar con el helper privilegiado. Desde la carpeta del repositorio, reinstálalo desde tu usuario con sudo ./scripts/install-helper.sh."
+                return "No hay permisos para conectar con el helper privilegiado. \(locationHint) \(commands.installHelperCommand) desde tu usuario."
             }
-            return "El helper privilegiado no está activo. Desde la carpeta del repositorio, compila e instala el helper con sudo ./scripts/install-helper.sh para aplicar el bloqueo."
+            return "El helper privilegiado no está activo. \(locationHint) \(commands.installHelperCommand) para aplicar el bloqueo."
         }
 
         if let tollError = error as? TollError {
@@ -345,7 +351,7 @@ public enum AppErrorPresenter {
             case .rollbackFailed:
                 return "Error crítico: falló la actualización del bloqueo y no se pudo confirmar la reversión en /etc/hosts. Pulsa Reintentar para sincronizar con el helper privilegiado."
             case .enforcementFailed(let underlying):
-                return message(for: underlying)
+                return message(for: underlying, commands: commands)
             }
         }
 
@@ -357,7 +363,7 @@ public enum AppErrorPresenter {
                 case .unauthorized:
                     return "El helper privilegiado rechazó la conexión por permisos de usuario."
                 case .malformedHosts:
-                    return "Los marcadores de HabitToll en /etc/hosts están dañados. Desde la carpeta del repositorio, restaura un respaldo limpio de /var/backups/habittoll con sudo ./scripts/restore-hosts.sh --from-backup <archivo> o corrige los marcadores manualmente."
+                    return "Los marcadores de HabitToll en /etc/hosts están dañados. Restaura un respaldo limpio de /var/backups/habittoll con \(commands.restoreFromBackupCommand) o corrige los marcadores manualmente."
                 case .invalidDomain, .invalidRequest:
                     return "El helper rechazó la operación por validación de seguridad."
                 case .operationFailed:
@@ -373,7 +379,7 @@ public enum AppErrorPresenter {
             case .protectedSystemDomain(let host):
                 return "No se puede bloquear \"\(host)\" porque es un dominio crítico del sistema."
             case .malformedBlockMarkers:
-                return "Los marcadores de HabitToll en /etc/hosts están dañados. Desde la carpeta del repositorio, restaura un respaldo limpio de /var/backups/habittoll con sudo ./scripts/restore-hosts.sh --from-backup <archivo> o corrige los marcadores manualmente."
+                return "Los marcadores de HabitToll en /etc/hosts están dañados. Restaura un respaldo limpio de /var/backups/habittoll con \(commands.restoreFromBackupCommand) o corrige los marcadores manualmente."
             default:
                 break
             }

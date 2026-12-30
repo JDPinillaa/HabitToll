@@ -82,25 +82,41 @@ swift build -c release --product HabitTollHelper
 swift build -c release --product HabitTollApp
 ```
 
-### 2. Instalar o actualizar el helper privilegiado (`LaunchDaemon`)
+### 2. Empaquetar e instalar `HabitToll.app` en `/Applications` (uso personal)
 
-Este paso instala el binario en `/Library/PrivilegedHelperTools/com.habittoll.helper`, crea el plist en `/Library/LaunchDaemons/com.habittoll.helper.plist` asociado a tu usuario local y levanta el servicio:
+Genera el bundle nativo `HabitToll.app` (con ícono, barra de menú, inicio al encender opcional, helper embebido y firma local ad-hoc) y lo instala en `/Applications`:
+
+```bash
+./scripts/build-app.sh --install
+```
+
+También puedes generar solo `dist/HabitToll.app` omitiendo `--install`.
+
+### 3. Instalar o actualizar el helper privilegiado (`LaunchDaemon`)
+
+Este paso instala el binario en `/Library/PrivilegedHelperTools/com.habittoll.helper`, crea el plist en `/Library/LaunchDaemons/com.habittoll.helper.plist` asociado a tu usuario local y levanta el servicio.
+
+Desde la app instalada en `/Applications` (sin depender del repositorio):
+
+```bash
+sudo "/Applications/HabitToll.app/Contents/Resources/scripts/install-helper.sh"
+```
+
+O desde la raíz del repositorio en desarrollo:
 
 ```bash
 sudo ./scripts/install-helper.sh
 ```
 
-> **Importante al actualizar:** la versión con múltiples sitios por recompensa persiste el campo `hosts` (lista) en `state.json`. Un `HabitTollHelper` instalado de una versión anterior no puede decodificar ese formato y fallará cerrado (*fail-closed*) por diseño; siempre recompila y ejecuta `sudo ./scripts/install-helper.sh` junto con la actualización de `HabitTollApp`.
+> **Importante al actualizar:** la versión con múltiples sitios por recompensa persiste el campo `hosts` (lista) en `state.json`. Un `HabitTollHelper` instalado de una versión anterior no puede decodificar ese formato y fallará cerrado (*fail-closed*) por diseño; siempre recompila y ejecuta `install-helper.sh` junto con la actualización de `HabitTollApp`.
 
-### 3. Ejecutar la aplicación
+### 4. Ejecutar la aplicación
 
-```bash
-.build/release/HabitTollApp
-```
+Abre **HabitToll** desde Spotlight o `/Applications/HabitToll.app` (`open /Applications/HabitToll.app`). Al cerrar la ventana principal, la app permanece activa en la barra de menú de macOS con el estado y el contador en vivo.
 
-También puedes ejecutarla en modo desarrollo con `swift run HabitTollApp`.
+En desarrollo también puedes ejecutarla con `swift run HabitTollApp`.
 
-### 4. Restaurar `/etc/hosts` y desinstalar el helper
+### 5. Restaurar `/etc/hosts` y desinstalar el helper
 
 - **Quitar el bloqueo de `/etc/hosts`** (crea un respaldo previo, elimina únicamente el bloque `# HABIT-TOLL START ... # HABIT-TOLL END` y vacía la caché DNS):
 
