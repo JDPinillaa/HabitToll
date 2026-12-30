@@ -13,14 +13,16 @@ public struct HostsFileEditor: Sendable {
     public func applyingBlock(to content: String, domains: [String]) throws -> String {
         let validatedDomains = try validator.validateAll(domains)
         var (lines, _) = splitLines(content)
+        let usesCRLF = lines.contains { $0.unicodeScalars.last == "\r" }
+        let cr = usesCRLF ? "\r" : ""
 
-        var blockLines = [Self.startMarker]
+        var blockLines = [Self.startMarker + cr]
         blockLines.reserveCapacity(validatedDomains.count * 2 + 2)
         for domain in validatedDomains {
-            blockLines.append("0.0.0.0 \(domain)")
-            blockLines.append(":: \(domain)")
+            blockLines.append("0.0.0.0 \(domain)\(cr)")
+            blockLines.append(":: \(domain)\(cr)")
         }
-        blockLines.append(Self.endMarker)
+        blockLines.append(Self.endMarker + cr)
 
         if let range = try findBlockRange(in: lines) {
             lines.replaceSubrange(range, with: blockLines)

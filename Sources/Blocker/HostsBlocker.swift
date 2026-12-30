@@ -21,18 +21,22 @@ public final class LocalHostsOperationExecutor: HelperOperationExecuting {
     }
 
     public func execute(_ operation: HelperOperation) throws {
-        let current = try readCurrentHosts()
-        let updated: String
-
+        let validatedDomains: [String]?
         switch operation {
         case .block(let domains):
-            let validated = try validator.validateAll(domains)
-            updated = try editor.applyingBlock(to: current, domains: validated)
+            validatedDomains = try validator.validateAll(domains)
         case .unblock:
-            updated = try editor.removingBlock(from: current)
+            validatedDomains = nil
         }
 
-        if updated == current {
+        let modified = try updateHostsFile { current in
+            if let domains = validatedDomains {
+                return try editor.applyingBlock(to: current, domains: domains)
+            }
+            return try editor.removingBlock(from: current)
+        }
+
+        if !modified {
             if pendingDNSFlush {
                 try flushDNS()
                 pendingDNSFlush = false
@@ -40,36 +44,14 @@ public final class LocalHostsOperationExecutor: HelperOperationExecuting {
             return
         }
 
-        try createBackup()
-        try writeUpdatedHosts(updated)
         pendingDNSFlush = true
         try flushDNS()
         pendingDNSFlush = false
     }
 
-    private func readCurrentHosts() throws -> String {
+    private func updateHostsFile(_ transform: (String) throws -> String) throws -> Bool {
         do {
-            return try hostsStore.readHosts()
-        } catch let error as BlockerError {
-            throw error
-        } catch {
-            throw BlockerError.hostsReadFailed(underlying: error)
-        }
-    }
-
-    private func createBackup() throws {
-        do {
-            try hostsStore.backupHosts()
-        } catch let error as BlockerError {
-            throw error
-        } catch {
-            throw BlockerError.backupFailed(underlying: error)
-        }
-    }
-
-    private func writeUpdatedHosts(_ content: String) throws {
-        do {
-            try hostsStore.writeHosts(content)
+            return try hostsStore.updateHosts(transform)
         } catch let error as BlockerError {
             throw error
         } catch {

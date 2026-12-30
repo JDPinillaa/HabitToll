@@ -116,9 +116,17 @@ final class HostsFileEditorTests: XCTestCase {
 
         let replaced = try editor.applyingBlock(to: crlfWithBlock, domains: ["instagram.com"])
         XCTAssertFalse(replaced.contains("old.example.com"))
-        XCTAssertTrue(replaced.contains("0.0.0.0 instagram.com"))
+        XCTAssertTrue(replaced.contains("# HABIT-TOLL START\r\n"))
+        XCTAssertTrue(replaced.contains("0.0.0.0 instagram.com\r\n"))
+        XCTAssertTrue(replaced.contains(":: instagram.com\r\n"))
+        XCTAssertTrue(replaced.contains("# HABIT-TOLL END\r\n"))
         XCTAssertEqual(replaced.components(separatedBy: HostsFileEditor.startMarker).count - 1, 1)
         XCTAssertEqual(replaced.components(separatedBy: HostsFileEditor.endMarker).count - 1, 1)
+        // Verify no bare LF (every \n is preceded by \r)
+        let scalars = Array(replaced.unicodeScalars)
+        for index in scalars.indices where scalars[index] == "\n" {
+            XCTAssertTrue(index > 0 && scalars[index - 1] == "\r", "Found bare LF in CRLF hosts output")
+        }
 
         let removed = try editor.removingBlock(from: crlfWithBlock)
         XCTAssertEqual(removed, crlfBase)

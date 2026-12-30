@@ -1,4 +1,5 @@
 import Core
+import Darwin
 import Foundation
 import XCTest
 @testable import Blocker
@@ -158,6 +159,85 @@ final class HostsBlockerTests: XCTestCase {
         try engine.reconcile()
         XCTAssertTrue(try String(contentsOf: hostsURL, encoding: .utf8).contains("0.0.0.0 instagram.com"))
     }
+
+    func testBlockAndUnblockPreservePermissionsAndExtendedAttributes() throws {
+        try FileManager.default.setAttributes(
+            [.posixPermissions: NSNumber(value: 0o640)],
+            ofItemAtPath: hostsURL.path
+        )
+        let xattrName = "com.habittoll.test"
+        let xattrValue = Data("keep-me".utf8)
+        let setResult = xattrValue.withUnsafeBytes { buffer in
+            setxattr(hostsURL.path, xattrName, buffer.baseAddress, buffer.count, 0, 0)
+        }
+        XCTAssertEqual(setResult, 0)
+
+        let store = FileSystemHostsStore(hostsFileURL: hostsURL, backupDirectoryURL: backupDir)
+        let executor = LocalHostsOperationExecutor(hostsStore: store, dnsFlusher: flusher)
+        let blocker = try HostsBlocker(domains: ["instagram.com"], executor: executor)
+
+        try blocker.block()
+        try assertPermissions(0o640, andXattr: xattrName, equals: xattrValue, at: hostsURL)
+
+        try blocker.unblock()
+        try assertPermissions(0o640, andXattr: xattrName, equals: xattrValue, at: hostsURL)
+    }
+
+    func testConcurrentUpdatesSerializeWithoutLosingExternalEdits() throws {
+        let targetURL = hostsURL!
+        let backupsURL = backupDir!
+        let iterations = 12
+        let group = DispatchGroup()
+        let queue = DispatchQueue(label: "habittoll.concurrent.test", attributes: .concurrent)
+
+        for index in 0..<iterations {
+            group.enter()
+            queue.async {
+                defer { group.leave() }
+                let workerStore = FileSystemHostsStore(
+                    hostsFileURL: targetURL,
+                    backupDirectoryURL: backupsURL
+                )
+                do {
+                    _ = try workerStore.updateHosts { current in
+                        current + "10.0.1.\(index)\tconcurrent-\(index).internal\n"
+                    }
+                } catch {
+                    XCTFail("Concurrent update \(index) failed: \(error)")
+                }
+            }
+        }
+        group.wait()
+
+        let finalHosts = try String(contentsOf: hostsURL, encoding: .utf8)
+        for index in 0..<iterations {
+            XCTAssertTrue(
+                finalHosts.contains("10.0.1.\(index)\tconcurrent-\(index).internal"),
+                "Missing concurrent edit \(index)"
+            )
+        }
+    }
+
+    private func assertPermissions(
+        _ expectedPermissions: Int,
+        andXattr name: String,
+        equals expectedValue: Data,
+        at url: URL
+    ) throws {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        let permissions = try XCTUnwrap(attributes[.posixPermissions] as? NSNumber)
+        XCTAssertEqual(permissions.intValue, expectedPermissions)
+
+        let size = getxattr(url.path, name, nil, 0, 0, 0)
+        XCTAssertEqual(size, expectedValue.count)
+        var actual = Data(count: max(size, 0))
+        if size > 0 {
+            _ = actual.withUnsafeMutableBytes { buffer in
+                getxattr(url.path, name, buffer.baseAddress, buffer.count, 0, 0)
+            }
+        }
+        XCTAssertEqual(actual, expectedValue)
+    }
 }
 
 private enum StubError: Error {
@@ -190,21 +270,18 @@ private final class SpyHostsStore: HostsFileAccessing {
         self.content = content
     }
 
-    func readHosts() throws -> String {
-        content
-    }
-
     @discardableResult
-    func backupHosts() throws -> URL {
-        if let backupError {
-            throw backupError
+    func updateHosts(_ transform: (String) throws -> String) throws -> Bool {
+        let updated = try transform(content)
+        guard updated != content else {
+            return false
         }
-        return URL(fileURLWithPath: "/tmp/unused-backup")
-    }
-
-    func writeHosts(_ content: String) throws {
+        if let backupError {
+            throw BlockerError.backupFailed(underlying: backupError)
+        }
         writeCount += 1
-        self.content = content
+        content = updated
+        return true
     }
 }
 

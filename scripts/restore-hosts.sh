@@ -83,17 +83,24 @@ PRE_RESTORE_BACKUP="${BACKUP_DIR}/hosts-pre-restore-${TIMESTAMP}-$$.bak"
 cp "$HOSTS_FILE" "$PRE_RESTORE_BACKUP"
 echo "Backup created: $PRE_RESTORE_BACKUP"
 
+ORIG_MODE="$(stat -f '%Lp' "$HOSTS_FILE")"
+TMP_CONTENT=""
+TMP_OUT=""
+trap 'rm -f "${TMP_CONTENT:-}" "${TMP_OUT:-}"' EXIT
+
 if [[ -n "$FROM_BACKUP" ]]; then
     TMP_OUT="$(mktemp "${HOSTS_FILE}.habittoll.XXXXXX")"
-    trap 'rm -f "$TMP_OUT"' EXIT
-    cp "$FROM_BACKUP" "$TMP_OUT"
-    chmod 644 "$TMP_OUT"
-    mv "$TMP_OUT" "$HOSTS_FILE"
+    cp -p "$HOSTS_FILE" "$TMP_OUT"
+    chmod u+w "$TMP_OUT"
+    cat "$FROM_BACKUP" > "$TMP_OUT"
+    chmod "$ORIG_MODE" "$TMP_OUT"
+    mv -f "$TMP_OUT" "$HOSTS_FILE"
+    TMP_OUT=""
     trap - EXIT
     echo "Restored $HOSTS_FILE from $FROM_BACKUP"
 else
+    TMP_CONTENT="$(mktemp "${HOSTS_FILE}.habittoll-content.XXXXXX")"
     TMP_OUT="$(mktemp "${HOSTS_FILE}.habittoll.XXXXXX")"
-    trap 'rm -f "$TMP_OUT"' EXIT
 
     awk '
     BEGIN {
@@ -131,7 +138,7 @@ else
             exit 2
         }
     }
-    ' "$HOSTS_FILE" > "$TMP_OUT" || {
+    ' "$HOSTS_FILE" > "$TMP_CONTENT" || {
         status=$?
         if [[ $status -eq 2 ]]; then
             echo "Error: malformed HabitToll markers in $HOSTS_FILE; refusing to modify." >&2
@@ -139,8 +146,14 @@ else
         exit "$status"
     }
 
-    chmod 644 "$TMP_OUT"
-    mv "$TMP_OUT" "$HOSTS_FILE"
+    cp -p "$HOSTS_FILE" "$TMP_OUT"
+    chmod u+w "$TMP_OUT"
+    cat "$TMP_CONTENT" > "$TMP_OUT"
+    chmod "$ORIG_MODE" "$TMP_OUT"
+    mv -f "$TMP_OUT" "$HOSTS_FILE"
+    rm -f "$TMP_CONTENT"
+    TMP_CONTENT=""
+    TMP_OUT=""
     trap - EXIT
     echo "Removed HabitToll block from $HOSTS_FILE"
 fi
