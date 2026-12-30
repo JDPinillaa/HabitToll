@@ -11,6 +11,10 @@ let package = Package(
         .library(
             name: "Core",
             targets: ["Core"]
+        ),
+        .library(
+            name: "Blocker",
+            targets: ["Blocker"]
         )
     ],
     targets: [
@@ -18,10 +22,20 @@ let package = Package(
             name: "Core",
             path: "Sources/Core"
         ),
+        .target(
+            name: "Blocker",
+            dependencies: ["Core"],
+            path: "Sources/Blocker"
+        ),
         .testTarget(
             name: "CoreTests",
             dependencies: ["Core"],
             path: "Tests/CoreTests"
+        ),
+        .testTarget(
+            name: "BlockerTests",
+            dependencies: ["Blocker", "Core"],
+            path: "Tests/BlockerTests"
         )
     ]
 )
