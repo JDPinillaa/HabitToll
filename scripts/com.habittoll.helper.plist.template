@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.habittoll.helper</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Library/PrivilegedHelperTools/com.habittoll.helper</string>
+        <string>--allowed-uid</string>
+        <string>__ALLOWED_UID__</string>
+        <string>--allowed-gid</string>
+        <string>__ALLOWED_GID__</string>
+        <string>--socket-path</string>
+        <string>/var/run/habittoll-helper.sock</string>
+        <string>--state-file</string>
+        <string>__STATE_FILE__</string>
+        <string>--reconcile-interval</string>
+        <string>15</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/var/log/habittoll-helper.log</string>
+    <key>StandardErrorPath</key>
+    <string>/var/log/habittoll-helper.err.log</string>
+</dict>
+</plist>
