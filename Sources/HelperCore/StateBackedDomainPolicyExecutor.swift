@@ -148,7 +148,7 @@ public final class StateBackedDomainPolicyExecutor: HelperOperationExecuting, @u
                 at: now
             )
             let activeCommittedHosts = Set(merge.records.map(\.host))
-            let configuredHosts = Set(tollState.rewards.map(\.host)).union(activeCommittedHosts)
+            let configuredHosts = Set(tollState.rewards.flatMap(\.hosts)).union(activeCommittedHosts)
             let allowedDomains = safeExpandHosts(configuredHosts)
             let requiredHosts = TollEngine.evaluateBlockedHosts(
                 in: tollState,

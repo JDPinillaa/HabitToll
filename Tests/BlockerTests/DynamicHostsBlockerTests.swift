@@ -68,14 +68,14 @@ final class DynamicHostsBlockerTests: XCTestCase {
         let end = clock.now().addingTimeInterval(30 * 24 * 3600)
         try engine.addReward(Reward(
             title: "Instagram",
-            host: "instagram.com",
+            hosts: ["instagram.com"],
             condition: .daily(requiredHabitIDs: [study.id]),
             grant: .timed(duration: 20 * 60),
             commitment: Commitment(startedAt: clock.now(), endsAt: end)
         ))
         try engine.addReward(Reward(
             title: "YouTube",
-            host: "youtube.com",
+            hosts: ["youtube.com"],
             condition: .daily(requiredHabitIDs: [gym.id]),
             grant: .restOfDay,
             commitment: Commitment(startedAt: clock.now(), endsAt: end)
@@ -103,6 +103,34 @@ final class DynamicHostsBlockerTests: XCTestCase {
         XCTAssertTrue(onlyInstagram.contains("0.0.0.0 instagram.com"))
         XCTAssertFalse(onlyInstagram.contains("youtube.com"))
     }
+
+    func testDynamicBlockerAppliesUnionOfAllRootHostsInOneOperationPreservingExternalLines() throws {
+        let hostsStore = FileSystemHostsStore(hostsFileURL: hostsURL, backupDirectoryURL: backupDir)
+        let localExecutor = LocalHostsOperationExecutor(hostsStore: hostsStore, dnsFlusher: flusher)
+        let recorder = DynamicRecordingExecutor(wrapping: localExecutor)
+        let blocker = DynamicHostsBlocker(executor: recorder)
+
+        let roots: Set<String> = ["instagram.com", "youtube.com"]
+        let expectedUnion = try DomainExpander().expandRootHosts(roots)
+        try blocker.applyBlockedHosts(roots)
+
+        XCTAssertEqual(recorder.operations.count, 1)
+        guard case .block(let domains) = recorder.operations.first else {
+            XCTFail("Expected a single block operation")
+            return
+        }
+        XCTAssertEqual(domains, expectedUnion)
+
+        let content = try String(contentsOf: hostsURL, encoding: .utf8)
+        XCTAssertTrue(content.hasPrefix(initialHosts))
+        XCTAssertEqual(content.components(separatedBy: HostsFileEditor.startMarker).count - 1, 1)
+        XCTAssertEqual(content.components(separatedBy: HostsFileEditor.endMarker).count - 1, 1)
+        for domain in expectedUnion {
+            XCTAssertTrue(content.contains("0.0.0.0 \(domain)"))
+            XCTAssertTrue(content.contains(":: \(domain)"))
+        }
+        XCTAssertEqual(try HostsFileEditor().removingBlock(from: content), initialHosts)
+    }
 }
 
 private final class DynamicSpyFlusher: DNSFlushing {
@@ -121,4 +149,18 @@ private final class DynamicMemoryStateStore: StateStore {
     private var data: Data?
     func load() throws -> Data? { data }
     func save(_ data: Data) throws { self.data = data }
+}
+
+private final class DynamicRecordingExecutor: HelperOperationExecuting {
+    private let wrapped: HelperOperationExecuting
+    private(set) var operations: [HelperOperation] = []
+
+    init(wrapping wrapped: HelperOperationExecuting) {
+        self.wrapped = wrapped
+    }
+
+    func execute(_ operation: HelperOperation) throws {
+        operations.append(operation)
+        try wrapped.execute(operation)
+    }
 }

@@ -77,7 +77,8 @@ public final class TollViewModel: ObservableObject {
             return unlockedRewardsCount == 1 ? "1 recompensa desbloqueada" : "\(unlockedRewardsCount) recompensas desbloqueadas"
         }
         if blockedRewardsCount > 0 {
-            return blockedRewardsCount == 1 ? "1 sitio bloqueado" : "\(blockedRewardsCount) sitios bloqueados"
+            let count = blockedHosts.count
+            return count == 1 ? "1 sitio bloqueado" : "\(count) sitios bloqueados"
         }
         return "Todos los compromisos vencidos"
     }
@@ -206,7 +207,7 @@ public final class TollViewModel: ObservableObject {
     @discardableResult
     public func addReward(
         title: String,
-        host: String,
+        hosts: [String],
         condition: UnlockCondition,
         grant: UnlockGrant,
         commitmentDays: Int
@@ -215,7 +216,7 @@ public final class TollViewModel: ObservableObject {
         let endsAt = now.addingTimeInterval(TimeInterval(commitmentDays) * 24 * 3600)
         let reward = Reward(
             title: title,
-            host: host,
+            hosts: hosts,
             condition: condition,
             grant: grant,
             commitment: Commitment(startedAt: now, endsAt: endsAt)
