@@ -1,0 +1,35 @@
+import Blocker
+import Core
+import Foundation
+
+public final class HelperCoordinator: HelperOperationExecuting, @unchecked Sendable {
+    private let queue: DispatchQueue
+    private let executor: HelperOperationExecuting
+    private let reconciler: DaemonReconciler?
+
+    public init(
+        executor: HelperOperationExecuting,
+        reconciler: DaemonReconciler? = nil,
+        label: String = "com.habittoll.helper.coordinator"
+    ) {
+        self.queue = DispatchQueue(label: label)
+        self.executor = executor
+        self.reconciler = reconciler
+    }
+
+    public func execute(_ operation: HelperOperation) throws {
+        try queue.sync {
+            try executor.execute(operation)
+        }
+    }
+
+    @discardableResult
+    public func reconcileOnce() throws -> AccessStatus {
+        try queue.sync {
+            guard let reconciler else {
+                return .blocked
+            }
+            return try reconciler.reconcileOnce()
+        }
+    }
+}
