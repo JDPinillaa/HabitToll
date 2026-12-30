@@ -171,6 +171,7 @@ public final class TollEngine {
 
         var candidate = state
         candidate.rewards.append(normalized)
+        grantEligibleUnlocks(in: &candidate, at: now, rewardID: normalized.id)
         try commitAndEnforce(candidate, at: now)
     }
 
@@ -191,6 +192,7 @@ public final class TollEngine {
         candidate.rewards[index] = normalized
         candidate.activeUnlocks.removeValue(forKey: reward.id)
         candidate.usedUnlockPeriodsByReward.removeValue(forKey: reward.id)
+        grantEligibleUnlocks(in: &candidate, at: now, rewardID: normalized.id)
         try commitAndEnforce(candidate, at: now)
     }
 
@@ -366,7 +368,16 @@ public final class TollEngine {
             candidate.completedDaysByHabit[habitID]?.remove(today)
         }
 
-        for reward in candidate.rewards where reward.commitment.isActive(at: now) {
+        grantEligibleUnlocks(in: &candidate, at: now)
+
+        _ = pruneHistory(in: &candidate, at: now)
+        try commitAndEnforce(candidate, at: now)
+        return Self.evaluateBlockedHosts(in: state, at: now, calendar: calendar)
+    }
+
+    private func grantEligibleUnlocks(in candidate: inout TollState, at now: Date, rewardID: UUID? = nil) {
+        for reward in candidate.rewards
+        where reward.commitment.isActive(at: now) && (rewardID == nil || reward.id == rewardID) {
             let period = Self.currentPeriodKey(for: reward.condition, at: now, calendar: calendar)
             let alreadyUsed = candidate.usedUnlockPeriodsByReward[reward.id]?.contains(period) == true
             let alreadyUnlocked = candidate.activeUnlocks[reward.id] != nil
@@ -389,10 +400,6 @@ public final class TollEngine {
                 candidate.activeUnlocks[reward.id] = unlock
             }
         }
-
-        _ = pruneHistory(in: &candidate, at: now)
-        try commitAndEnforce(candidate, at: now)
-        return Self.evaluateBlockedHosts(in: state, at: now, calendar: calendar)
     }
 
     // MARK: - Pure Static Evaluators
